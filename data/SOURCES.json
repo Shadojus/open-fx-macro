@@ -1,0 +1,94 @@
+{
+  "schemaVersion": "1.0.0",
+  "project": "@shadojus/open-fx-macro",
+  "updatedAt": "2026-03-31T16:00:00Z",
+  "allowlistedHosts": [
+    "www.ecb.europa.eu",
+    "api.frankfurter.app",
+    "api.frankfurter.dev",
+    "api.statistiken.bundesbank.de",
+    "data.snb.ch",
+    "api.worldbank.org"
+  ],
+  "sources": [
+    {
+      "id": "ecb-eurofxref-daily",
+      "name": "European Central Bank — Euro Foreign Exchange Reference Rates (Daily)",
+      "institution": "European Central Bank (ECB)",
+      "url": "https://www.ecb.europa.eu/stats/eurofxref/eurofxref-daily.xml",
+      "format": "xml",
+      "baseCurrency": "EUR",
+      "cadence": "TARGET2 business days ~16:00 CET",
+      "license": "ECB Copyright — Free reuse with attribution",
+      "licenseUrl": "https://www.ecb.europa.eu/home/disclaimer/html/index.en.html",
+      "category": "fx"
+    },
+    {
+      "id": "ecb-eurofxref-hist-90d",
+      "name": "European Central Bank — Euro Foreign Exchange Reference Rates (90-Day History)",
+      "institution": "European Central Bank (ECB)",
+      "url": "https://www.ecb.europa.eu/stats/eurofxref/eurofxref-hist-90d.xml",
+      "format": "xml",
+      "baseCurrency": "EUR",
+      "cadence": "TARGET2 business days ~16:00 CET",
+      "license": "ECB Copyright — Free reuse with attribution",
+      "licenseUrl": "https://www.ecb.europa.eu/home/disclaimer/html/index.en.html",
+      "category": "fx"
+    },
+    {
+      "id": "frankfurter-api",
+      "name": "Frankfurter Open Exchange Rates API (ECB Mirror)",
+      "institution": "Frankfurter (ECB reference data)",
+      "url": "https://api.frankfurter.dev/v1/latest",
+      "format": "json",
+      "baseCurrency": "EUR",
+      "cadence": "TARGET2 business days ~16:00 CET",
+      "license": "MIT / ECB reference data",
+      "licenseUrl": "https://frankfurter.dev/",
+      "category": "fx"
+    },
+    {
+      "id": "bundesbank-sdmx",
+      "name": "Deutsche Bundesbank SDMX Exchange Rate Time Series (BBEX3 — Offline Parser & Supplemental Pegs)",
+      "institution": "Deutsche Bundesbank",
+      "url": "https://api.statistiken.bundesbank.de/rest/data/BBEX3",
+      "format": "sdmx-json/xml",
+      "mode": "parser-and-seed",
+      "baseCurrency": "EUR",
+      "cadence": "TARGET2 business days",
+      "license": "Deutsche Bundesbank Open Data",
+      "licenseUrl": "https://www.bundesbank.de/en/service/disclaimer",
+      "category": "fx"
+    },
+    {
+      "id": "snb-fx",
+      "name": "Swiss National Bank (SNB) Foreign Exchange Rates (Offline CSV Parser, D0=M0/M1)",
+      "institution": "Swiss National Bank (SNB)",
+      "url": "https://data.snb.ch/api/cube/devkum/data/csv/en",
+      "format": "csv/xml",
+      "mode": "parser-only",
+      "baseCurrency": "CHF",
+      "cadence": "Monthly / Daily reference",
+      "license": "SNB Open Data",
+      "licenseUrl": "https://data.snb.ch/en/terms-of-use",
+      "category": "fx"
+    },
+    {
+      "id": "worldbank-indicators-v2",
+      "name": "World Bank Open Indicators API v2 (GDP, CPI Inflation, Population)",
+      "institution": "The World Bank Group",
+      "url": "https://api.worldbank.org/v2/country/{iso}/indicator/FP.CPI.TOTL.ZG?format=json",
+      "indicators": {
+        "cpiInflationAnnual": "FP.CPI.TOTL.ZG",
+        "gdpUsd": "NY.GDP.MKTP.CD",
+        "gdpPerCapitaUsd": "NY.GDP.PCAP.CD",
+        "population": "SP.POP.TOTL"
+      },
+      "format": "json",
+      "cadence": "Annual",
+      "license": "CC BY 4.0",
+      "licenseUrl": "https://datacatalog.worldbank.org/public-licenses#cc-by",
+      "category": "macro"
+    }
+  ]
+}

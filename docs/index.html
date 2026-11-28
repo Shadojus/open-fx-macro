@@ -1,0 +1,492 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Central-Bank FX Cross-Matrix & Sovereign Macro Terminal</title>
+  <meta name="description" content="Dark-Instrument Central-Bank FX Cross-Matrix, 90-Day Sparkline Terminal & Sovereign Inflation Calculator. Zero external dependencies.">
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <div class="terminal-shell">
+    
+    <!-- Top Terminal Navigation / Status Bar -->
+    <header class="terminal-header">
+      <div class="header-inner">
+        <div class="brand-section">
+          <div class="brand-icon">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="12" r="10"/>
+              <line x1="2" y1="12" x2="22" y2="12"/>
+              <path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/>
+            </svg>
+          </div>
+          <div class="brand-title">
+            <div class="brand-main">
+              <span>OPEN-FX-MACRO</span>
+              <span class="brand-tag">CENTRAL BANK TERMINAL</span>
+            </div>
+            <div class="brand-sub">European Central Bank &middot; World Bank Indicators v2 &middot; TARGET2 Calendar</div>
+          </div>
+        </div>
+
+        <div class="header-status-strip">
+          <div class="status-pill" id="header-status-pill">
+            <span class="live-pulse"></span>
+            <span>Initializing Engine...</span>
+          </div>
+          <div class="status-pill">
+            <span style="color:var(--color-cyan);">EUR BASE</span>
+            <span>Triangular Cross Rates</span>
+          </div>
+        </div>
+      </div>
+    </header>
+
+    <!-- Tab Bar -->
+    <nav class="nav-bar">
+      <div class="nav-inner">
+        <button class="tab-btn active" data-tab="matrix">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="3" y1="9" x2="21" y2="9"/><line x1="3" y1="15" x2="21" y2="15"/><line x1="9" y1="3" x2="9" y2="21"/><line x1="15" y1="3" x2="15" y2="21"/></svg>
+          <span>01 // FX CROSS-MATRIX</span>
+          <span class="tab-badge">G10 &amp; Global</span>
+        </button>
+
+        <button class="tab-btn" data-tab="sparkline">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+          <span>02 // 90-DAY SPARKLINE TERMINAL</span>
+          <span class="tab-badge">64 Days</span>
+        </button>
+
+        <button class="tab-btn" data-tab="converter">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="4" width="20" height="16" rx="2"/><line x1="6" y1="12" x2="18" y2="12"/><line x1="12" y1="6" x2="12" y2="18"/></svg>
+          <span>03 // AUDIT CONVERTER</span>
+          <span class="tab-badge">BigInt Rational</span>
+        </button>
+
+        <button class="tab-btn" data-tab="macro">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21.21 15.89A10 10 0 1 1 8 2.83"/><path d="M22 12A10 10 0 0 0 12 2v10z"/></svg>
+          <span>04 // SOVEREIGN MACRO &amp; CPI</span>
+          <span class="tab-badge">62 Nations</span>
+        </button>
+      </div>
+    </nav>
+
+    <!-- Main Workspace -->
+    <main class="main-content">
+      
+      <!-- ===================================================================
+           TAB 1: FX CROSS-MATRIX
+           =================================================================== -->
+      <section class="tab-pane active" id="pane-matrix">
+        <div class="panel">
+          <div class="panel-header">
+            <div>
+              <h2 class="panel-title">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#38BDF8" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="9" y1="3" x2="9" y2="21"/><line x1="3" y1="9" x2="21" y2="9"/></svg>
+                Central-Bank Foreign Exchange Cross-Rate Matrix
+              </h2>
+              <div class="panel-subtitle">
+                Interactive N&times;N cross-rate grid computed via exact triangular EUR reference rates. Row = Base currency, Column = Quote currency.
+              </div>
+            </div>
+
+            <div class="toolbar">
+              <div class="ctrl-group">
+                <span class="ctrl-label">Subset</span>
+                <select class="select-input" id="matrix-group-select">
+                  <option value="g10">G10 Majors (10)</option>
+                  <option value="europe">Eurozone &amp; Nordic (12)</option>
+                  <option value="apac">Asia-Pacific (13)</option>
+                  <option value="americas_mea">Americas &amp; MEA (9)</option>
+                  <option value="all">All 34 Currencies</option>
+                </select>
+              </div>
+
+              <div class="ctrl-group">
+                <span class="ctrl-label">Date</span>
+                <input type="date" class="date-input" id="matrix-date">
+              </div>
+            </div>
+          </div>
+
+          <div class="matrix-toolbar">
+            <div class="matrix-presets">
+              <button class="btn btn-sm btn-primary" id="btn-preset-latest">Latest (2026-03-31)</button>
+              <button class="btn btn-sm" id="btn-preset-weekend" title="Test Sunday 2026-03-29 backward resolution to Friday 2026-03-27">
+                Weekend Test (Sun 2026-03-29 &rarr; Fri)
+              </button>
+              <button class="btn btn-sm" id="btn-preset-newyear" title="Test New Year's Day 2026-01-01 backward resolution to 2025-12-31">
+                New Year's Holiday (2026-01-01 &rarr; 2025-12-31)
+              </button>
+            </div>
+          </div>
+
+          <div id="matrix-res-badge" class="resolution-banner direct">
+            <strong>TARGET2 Business Day:</strong> Rates effective for 2026-03-31 (0 fallback days)
+          </div>
+
+          <div class="matrix-wrapper" id="matrix-table-wrap" style="margin-top:14px;">
+            <!-- Dynamically generated matrix table -->
+          </div>
+
+          <!-- Cell Inspector Card -->
+          <div id="matrix-inspector-container"></div>
+        </div>
+      </section>
+
+      <!-- ===================================================================
+           TAB 2: 90-DAY SPARKLINE TERMINAL
+           =================================================================== -->
+      <section class="tab-pane" id="pane-sparkline">
+        <!-- KPI Cards -->
+        <div class="kpi-grid">
+          <div class="kpi-card">
+            <div class="kpi-label">Latest Spot Rate</div>
+            <div class="kpi-value num" id="kpi-latest-rate">--</div>
+            <div class="kpi-sub" id="kpi-mean-val">Mean: --</div>
+          </div>
+
+          <div class="kpi-card">
+            <div class="kpi-label">90-Day High</div>
+            <div class="kpi-value num" style="color:var(--color-emerald);" id="kpi-high-rate">--</div>
+            <div class="kpi-sub" id="kpi-high-date">on --</div>
+          </div>
+
+          <div class="kpi-card">
+            <div class="kpi-label">90-Day Low</div>
+            <div class="kpi-value num" style="color:var(--color-rose);" id="kpi-low-rate">--</div>
+            <div class="kpi-sub" id="kpi-low-date">on --</div>
+          </div>
+
+          <div class="kpi-card">
+            <div class="kpi-label">90-Day Change</div>
+            <div class="kpi-value num" id="kpi-change-rate">--%</div>
+            <div class="kpi-sub">Full 64 Business Days Trend</div>
+          </div>
+        </div>
+
+        <!-- Main Chart Panel -->
+        <div class="chart-panel">
+          <div class="chart-header">
+            <div>
+              <h3 class="panel-title" id="chart-pair-title">EUR / USD &middot; Euro to US Dollar</h3>
+              <div class="panel-subtitle">TARGET2 ECB Reference Rate 64-Day Continuous Area Chart &middot; Hover for crosshair</div>
+            </div>
+
+            <div class="toolbar">
+              <div class="ctrl-group">
+                <span class="ctrl-label">From</span>
+                <select class="select-input" id="sparkline-from"></select>
+              </div>
+
+              <button class="btn btn-sm" id="btn-spark-swap" title="Swap From and To currencies">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><polyline points="7 23 3 19 7 15"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></svg>
+              </button>
+
+              <div class="ctrl-group">
+                <span class="ctrl-label">To</span>
+                <select class="select-input" id="sparkline-to"></select>
+              </div>
+            </div>
+          </div>
+
+          <div class="chart-svg-container" id="sparkline-chart-wrap">
+            <!-- Dynamically rendered SVG Area/Line Chart -->
+          </div>
+
+          <div id="sparkline-tooltip" class="chart-tooltip" style="opacity:0;"></div>
+        </div>
+
+        <!-- Watchlist Table -->
+        <div class="watchlist-container">
+          <div class="panel-header">
+            <div>
+              <h3 class="panel-title">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#38BDF8" stroke-width="2"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+                Complete 33-Currency Sparkline Watchlist
+              </h3>
+              <div class="panel-subtitle">Click any currency row to inspect full historical trend chart</div>
+            </div>
+
+            <div class="toolbar">
+              <input type="text" class="text-input" id="watchlist-search" placeholder="Search currency or country..." style="width:240px;">
+            </div>
+          </div>
+
+          <div class="watchlist-table-wrap">
+            <table class="watchlist-table">
+              <thead>
+                <tr>
+                  <th data-watchlist-sort="code">Currency</th>
+                  <th data-watchlist-sort="last">Latest Spot</th>
+                  <th data-watchlist-sort="changePct">90d Change %</th>
+                  <th data-watchlist-sort="max">90d Range (Min &ndash; Max)</th>
+                  <th>Trend (64 Days)</th>
+                </tr>
+              </thead>
+              <tbody id="watchlist-tbody">
+                <!-- Dynamically generated rows -->
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- ===================================================================
+           TAB 3: AUDIT-GRADE CONVERTER
+           =================================================================== -->
+      <section class="tab-pane" id="pane-converter">
+        <div class="converter-grid">
+          
+          <!-- Left: Input Form Card -->
+          <div class="converter-form-card">
+            <div>
+              <h2 class="panel-title">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#38BDF8" stroke-width="2"><rect x="2" y="4" width="20" height="16" rx="2"/><line x1="6" y1="12" x2="18" y2="12"/><line x1="12" y1="6" x2="12" y2="18"/></svg>
+                Audit-Grade FX Converter
+              </h2>
+              <div class="panel-subtitle">
+                Arbitrary-precision BigInt rational mathematics with banker's unbiased half-even tie breaking.
+              </div>
+            </div>
+
+            <div class="form-group">
+              <label class="form-label" for="convert-amount">Amount</label>
+              <input type="number" step="any" class="text-input input-lg num" id="convert-amount" value="10000">
+            </div>
+
+            <div class="pair-swap-row">
+              <div class="form-group">
+                <label class="form-label" for="convert-from">From Currency</label>
+                <select class="select-input" id="convert-from"></select>
+              </div>
+
+              <button class="btn btn-swap" id="btn-conv-swap" title="Swap From and To currencies">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><polyline points="7 23 3 19 7 15"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></svg>
+              </button>
+
+              <div class="form-group">
+                <label class="form-label" for="convert-to">To Currency</label>
+                <select class="select-input" id="convert-to"></select>
+              </div>
+            </div>
+
+            <div class="form-group">
+              <label class="form-label" for="convert-date">
+                <span>Value Date</span>
+                <span class="badge badge-cyan" style="font-size:10px;">TARGET2 Business Days</span>
+              </label>
+              <input type="date" class="date-input" id="convert-date">
+            </div>
+
+            <div style="display:grid; grid-template-columns: 1fr 1fr; gap:12px;">
+              <div class="form-group">
+                <label class="form-label" for="convert-decimals">Decimals</label>
+                <select class="select-input" id="convert-decimals">
+                  <option value="0">0 (Integer)</option>
+                  <option value="2">2 (Standard Cash)</option>
+                  <option value="4" selected>4 (Wholesale FX)</option>
+                  <option value="6">6 (Micro FX)</option>
+                  <option value="8">8 (High Precision)</option>
+                </select>
+              </div>
+
+              <div class="form-group">
+                <label class="form-label" for="convert-rounding">Rounding Mode</label>
+                <select class="select-input" id="convert-rounding">
+                  <option value="half-even" selected>half-even (Banker's)</option>
+                  <option value="half-up">half-up (Commercial)</option>
+                  <option value="floor">floor (Truncate Down)</option>
+                  <option value="ceil">ceil (Ceiling Up)</option>
+                </select>
+              </div>
+            </div>
+
+            <!-- Converted Display Box -->
+            <div class="converter-result-box" id="converter-result-box">
+              <!-- Dynamically populated -->
+            </div>
+          </div>
+
+          <!-- Right: Audit Trail Card -->
+          <div class="audit-trail-card" id="converter-audit-trail">
+            <!-- Dynamically populated audit steps -->
+          </div>
+
+        </div>
+      </section>
+
+      <!-- ===================================================================
+           TAB 4: SOVEREIGN MACRO & INFLATION CALCULATOR
+           =================================================================== -->
+      <section class="tab-pane" id="pane-macro">
+        
+        <!-- Macro Stats Banner -->
+        <div class="macro-stats-grid" id="macro-kpis-wrap">
+          <!-- Dynamically populated KPI cards -->
+        </div>
+
+        <!-- Inflation Purchasing Power Calculator -->
+        <div class="inflation-calc-grid" id="cpi-calculator-panel">
+          
+          <div class="inflation-form-card">
+            <div>
+              <h3 class="panel-title">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#38BDF8" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M16 8h-6a2 2 0 1 0 0 4h4a2 2 0 1 1 0 4H8"/><line x1="12" y1="2" x2="12" y2="4"/><line x1="12" y1="20" x2="12" y2="22"/></svg>
+                Purchasing Power Calculator
+              </h3>
+              <div class="panel-subtitle">Historical inflation compounding across 2015&ndash;2024 (World Bank Indicators)</div>
+            </div>
+
+            <div class="form-group">
+              <label class="form-label" for="cpi-amount">Original Amount</label>
+              <input type="number" class="text-input num" id="cpi-amount" value="1000">
+            </div>
+
+            <div class="form-group">
+              <label class="form-label" for="cpi-country">Sovereign Country</label>
+              <select class="select-input" id="cpi-country"></select>
+            </div>
+
+            <div style="display:grid; grid-template-columns: 1fr 1fr; gap:12px;">
+              <div class="form-group">
+                <label class="form-label" for="cpi-from-year">From Year</label>
+                <select class="select-input" id="cpi-from-year">
+                  <option value="2015" selected>2015</option>
+                  <option value="2016">2016</option>
+                  <option value="2017">2017</option>
+                  <option value="2018">2018</option>
+                  <option value="2019">2019</option>
+                  <option value="2020">2020</option>
+                  <option value="2021">2021</option>
+                  <option value="2022">2022</option>
+                  <option value="2023">2023</option>
+                  <option value="2024">2024</option>
+                </select>
+              </div>
+
+              <div class="form-group">
+                <label class="form-label" for="cpi-to-year">To Year</label>
+                <select class="select-input" id="cpi-to-year">
+                  <option value="2015">2015</option>
+                  <option value="2016">2016</option>
+                  <option value="2017">2017</option>
+                  <option value="2018">2018</option>
+                  <option value="2019">2019</option>
+                  <option value="2020">2020</option>
+                  <option value="2021">2021</option>
+                  <option value="2022">2022</option>
+                  <option value="2023">2023</option>
+                  <option value="2024" selected>2024</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="inflation-result-display" id="cpi-result-display">
+              <!-- Dynamically populated -->
+            </div>
+          </div>
+
+          <div class="inflation-chart-card">
+            <div>
+              <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">
+                <h4 class="panel-title" style="font-size:13px;">10-Year Annual CPI Inflation Rate History (2015&ndash;2024)</h4>
+                <span class="badge badge-cyan" style="font-size:10px;">FP.CPI.TOTL.ZG</span>
+              </div>
+              <div class="panel-subtitle">Annual consumer price index percentage change with 2.0% central bank target</div>
+            </div>
+
+            <div id="cpi-chart-wrap" style="margin-top:12px;">
+              <!-- Dynamically populated SVG Bar Chart -->
+            </div>
+          </div>
+
+        </div>
+
+        <!-- 62 Sovereign Macro Table -->
+        <div class="macro-table-container">
+          <div class="panel-header">
+            <div>
+              <h3 class="panel-title">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#38BDF8" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
+                62 Sovereign Macro Profiles &amp; Indicators
+              </h3>
+              <div class="panel-subtitle">Click any sovereign nation row to load into Purchasing Power Calculator</div>
+            </div>
+
+            <div class="toolbar">
+              <select class="select-input" id="macro-region-filter">
+                <option value="all">All Regions</option>
+              </select>
+              <input type="text" class="text-input" id="macro-search" placeholder="Filter by country, ISO, or currency..." style="width:260px;">
+            </div>
+          </div>
+
+          <div class="macro-table-wrap">
+            <table class="macro-table">
+              <thead>
+                <tr>
+                  <th data-macro-sort="name">Sovereign Country</th>
+                  <th data-macro-sort="region">Region</th>
+                  <th data-macro-sort="currency">Currency</th>
+                  <th class="align-right" data-macro-sort="gdpUsd">Nominal GDP (USD)</th>
+                  <th class="align-right" data-macro-sort="gdpPerCapitaUsd">GDP / Capita</th>
+                  <th class="align-right" data-macro-sort="population">Population</th>
+                  <th class="align-right" data-macro-sort="cpi">2024 CPI Inflation</th>
+                </tr>
+              </thead>
+              <tbody id="macro-tbody">
+                <!-- Dynamically populated rows -->
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+      </section>
+
+    </main>
+
+    <!-- Terminal Footer -->
+    <footer class="terminal-footer">
+      <div class="footer-inner">
+        <div>
+          <span>OPEN-FX-MACRO TERMINAL</span> &middot;
+          <span>European Central Bank Reference Rates (ecb-eurofxref-hist-90d)</span> &middot;
+          <span>World Bank Open Indicators v2</span>
+        </div>
+        <div class="footer-links">
+          <span class="badge badge-emerald">ZERO DEPENDENCIES</span>
+          <span class="badge badge-cyan">STATIC CLIENT ENGINE</span>
+          <a class="footer-link" href="https://www.ecb.europa.eu/stats/eurofxref/" target="_blank" rel="noopener noreferrer">ECB FX Reference</a>
+          <a class="footer-link" href="https://data.worldbank.org/" target="_blank" rel="noopener noreferrer">World Bank Data</a>
+        </div>
+      </div>
+    </footer>
+
+    <!-- Offline / File Protocol Fallback Modal -->
+    <div id="offline-modal" class="modal-backdrop hidden">
+      <div class="modal-box">
+        <div class="modal-title">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#F59E0B" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
+          Direct File Access Detected
+        </div>
+        <div class="modal-body">
+          Browsers restrict <code>fetch()</code> requests when opening web pages via the <code>file:///</code> protocol.
+          To launch the interactive terminal offline, you can drop <code>seed.json</code> here, or run a local static server (e.g. <code>npx serve docs</code> or <code>python -m http.server</code>).
+          <div class="dropzone" id="modal-dropzone">
+            <div>Click to select or Drag &amp; Drop <code>seed.json</code> here</div>
+            <input type="file" id="modal-file-input" accept=".json" style="display:none;">
+          </div>
+        </div>
+        <div style="text-align:right;">
+          <button class="btn btn-primary" onclick="document.getElementById('offline-modal').classList.add('hidden')">Dismiss</button>
+        </div>
+      </div>
+    </div>
+
+  </div>
+
+  <script src="./app.js"></script>
+</body>
+</html>

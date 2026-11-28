@@ -1,0 +1,57 @@
+{
+  "name": "@shadojus/open-fx-macro",
+  "version": "1.0.0",
+  "description": "Zero-dependency official central-bank reference FX rates, triangular converter with weekend/holiday backward resolution, and sovereign macro indicators (ECB, Bundesbank, SNB, Frankfurter, World Bank).",
+  "type": "module",
+  "main": "./src/index.mjs",
+  "types": "./src/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./src/index.d.ts",
+      "import": "./src/index.mjs"
+    },
+    "./server": "./src/server.mjs",
+    "./cli": "./src/cli.mjs",
+    "./mcp": "./src/mcp.mjs",
+    "./sources": "./src/sources.mjs"
+  },
+  "bin": {
+    "open-fx-macro": "./src/cli.mjs",
+    "open-fx-macro-server": "./src/server.mjs",
+    "open-fx-macro-mcp": "./src/mcp.mjs"
+  },
+  "files": [
+    "src/",
+    "data/SOURCES.json",
+    "data/seed.json",
+    "tools/build-data.mjs",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "test": "node --test test/contract.test.mjs",
+    "build:data": "node tools/build-data.mjs",
+    "start": "node src/server.mjs",
+    "cli": "node src/cli.mjs",
+    "mcp": "node src/mcp.mjs"
+  },
+  "keywords": [
+    "fx",
+    "forex",
+    "ecb",
+    "exchange-rates",
+    "currency-converter",
+    "macroeconomics",
+    "inflation",
+    "world-bank",
+    "central-bank",
+    "mcp",
+    "zero-dependency"
+  ],
+  "author": "shadojus",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22.5.0"
+  },
+  "dependencies": {}
+}

@@ -1,0 +1,34 @@
+# shadojus-fx-macro
+
+Zero-dependency Python 3.9+ library for audit-grade European Central Bank (ECB) foreign exchange reference rates, triangular cross-currency conversion through `EUR`, backward date resolution for weekends/holidays, and sovereign macroeconomic indicators (GDP, population, CPI inflation adjustment).
+
+## Features
+
+- **Zero Third-Party Dependencies**: Pure Python standard library (`decimal`, `urllib`, `xml.etree.ElementTree`).
+- **Audit-Grade Triangular Conversion**: Exact `Decimal` arithmetic through `EUR` avoiding floating-point drift.
+- **Weekend & Holiday Fallback**: Resolves non-business days backward up to configurable fallback window.
+- **ECB XML Parser**: Parses daily and 90-day historical `eurofxref` XML cubes with XML namespace handling.
+- **SSRF-Protected Fetching**: Strict HTTPS allowlist validation for central bank and sovereign endpoints.
+- **Sovereign Macro Indicators**: World Bank CPI inflation adjustment (forward compound inflation & backward deflation).
+
+## Quickstart
+
+```python
+from shadojus_fx_macro import convert, resolve_rate, inflation_adjust, rate_series
+
+# Cross-rate conversion
+res = convert(1000, "USD", "JPY", date="2026-03-31", decimals=2)
+print(res.converted)
+
+# Rate resolution with weekend/holiday fallback
+rate_info = resolve_rate("GBP", "EUR", date="2026-01-01")
+print(rate_info.effective_rate_date, rate_info.rate)
+
+# Sovereign inflation adjustment
+adj = inflation_adjust(100.0, "USA", from_year=2015, to_year=2024)
+print(adj.adjusted_amount, adj.cumulative_inflation_pct)
+```
+
+## License
+
+MIT
