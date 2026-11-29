@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import datetime
+import gzip
 import importlib.resources
 import json
 import os
@@ -30,6 +31,45 @@ ROUNDING_MODES: dict[str, str] = {
     "ceiling": ROUND_CEILING,
     "round_ceiling": ROUND_CEILING,
 }
+
+STATUTORY_ANCHOR_PEGS: dict[str, tuple[str, Decimal]] = {
+    "XPF": ("EUR", Decimal("119.33174")),
+    "FKP": ("GBP", Decimal("1")),
+    "GIP": ("GBP", Decimal("1")),
+    "SHP": ("GBP", Decimal("1")),
+    "GGP": ("GBP", Decimal("1")),
+    "JEP": ("GBP", Decimal("1")),
+    "IMP": ("GBP", Decimal("1")),
+    "FOK": ("DKK", Decimal("1")),
+    "KID": ("AUD", Decimal("1")),
+    "TVD": ("AUD", Decimal("1")),
+    "BTN": ("INR", Decimal("1")),
+    "MOP": ("HKD", Decimal("1.03")),
+    "AWG": ("USD", Decimal("1.79")),
+    "CNH": ("CNY", Decimal("1")),
+}
+
+
+def _resolve_rate_from_map_with_pegs(
+    rate_map: dict[str, Any], code: str, base_currency: str = "EUR"
+) -> Decimal | None:
+    if code == base_currency:
+        return Decimal("1")
+    if rate_map and code in rate_map and rate_map[code] is not None:
+        return Decimal(str(rate_map[code]))
+    if code == "XCG" and rate_map and rate_map.get("ANG") is not None:
+        return Decimal(str(rate_map["ANG"]))
+    if code == "ANG" and rate_map and rate_map.get("XCG") is not None:
+        return Decimal(str(rate_map["XCG"]))
+    peg = STATUTORY_ANCHOR_PEGS.get(code)
+    if peg is not None:
+        anchor, mult = peg
+        anchor_val = Decimal("1") if anchor == base_currency else (
+            Decimal(str(rate_map[anchor])) if rate_map and rate_map.get(anchor) is not None else None
+        )
+        if anchor_val is not None:
+            return anchor_val * mult
+    return None
 
 
 def round_decimal(value: Any, decimals: int = 4, rounding_mode: str = "half-even") -> float:
@@ -478,7 +518,7 @@ class InflationAdjustResult(dict):
 
 
 def find_seed_path(seed_path: str | Path | None = None) -> Path:
-    """Locate bundled data/seed.json from package data first, then explicit path, environment, or repo tree."""
+    """Locate bundled fx-world.json.gz or seed.json from package data first, then repo tree."""
     if seed_path is not None:
         p = Path(seed_path)
         if p.is_file():
@@ -493,11 +533,14 @@ def find_seed_path(seed_path: str | Path | None = None) -> Path:
 
     current_file = Path(__file__).resolve()
     candidates: list[Path] = [
+        current_file.parent / "data" / "fx-world.json.gz",
         current_file.parent / "data" / "seed.json",
         current_file.parent / "seed.json",
+        current_file.parents[3] / "data" / "fx-world.json.gz",
         current_file.parents[3] / "data" / "seed.json",
         current_file.parents[2] / "data" / "seed.json",
         current_file.parents[1] / "data" / "seed.json",
+        Path.cwd() / "data" / "fx-world.json.gz",
         Path.cwd() / "data" / "seed.json",
         Path.cwd() / ".." / "data" / "seed.json",
     ]
@@ -505,16 +548,17 @@ def find_seed_path(seed_path: str | Path | None = None) -> Path:
         if cand.is_file():
             return cand.resolve()
 
-    try:
-        res_file = importlib.resources.files("shadojus_fx_macro").joinpath("data/seed.json")
-        res_path = Path(str(res_file))
-        if res_path.is_file():
-            return res_path.resolve()
-    except Exception:
-        pass
+    for pkg_rel in ("data/fx-world.json.gz", "data/seed.json"):
+        try:
+            res_file = importlib.resources.files("shadojus_fx_macro").joinpath(pkg_rel)
+            res_path = Path(str(res_file))
+            if res_path.is_file():
+                return res_path.resolve()
+        except Exception:
+            pass
 
     raise FileNotFoundError(
-        "Could not automatically locate 'data/seed.json'. "
+        "Could not automatically locate 'data/fx-world.json.gz' or 'data/seed.json'. "
         "Please provide 'seed_path' or set environment variable 'OPEN_FX_SEED_PATH'."
     )
 
@@ -544,8 +588,11 @@ def find_sources_path(sources_path: str | Path | None = None) -> Path:
 
 
 def load_seed_dataset(seed_path: str | Path | None = None) -> dict[str, Any]:
-    """Load and parse the JSON dataset from bundled seed.json."""
+    """Load and parse the JSON dataset from bundled fx-world.json.gz or seed.json."""
     path = find_seed_path(seed_path)
+    if path.suffix == ".gz":
+        with gzip.open(path, "rt", encoding="utf-8") as f:
+            return json.load(f)
     with open(path, "r", encoding="utf-8") as f:
         return json.load(f)
 
@@ -558,11 +605,7 @@ def load_sources_manifest(sources_path: str | Path | None = None) -> dict[str, A
 
 
 class FxEngine:
-    """Core Foreign Exchange & Sovereign Macroeconomic engine.
-
-    Provides exact Decimal-based triangular conversion through EUR, backward
-    business day resolution, and macroeconomic indicators.
-    """
+    """Core Foreign Exchange & Sovereign Macroeconomic engine."""
 
     def __init__(
         self,
@@ -579,13 +622,21 @@ class FxEngine:
         self.earliest_date: str = self.sorted_dates[0]
         self.latest_date: str = self.sorted_dates[-1]
 
+        self.spot_rates: dict[str, float] = self.dataset.get("spotRates") or {}
+        self.spot_date: str = str(self.dataset.get("spotDate") or self.latest_date)
+        self.treasury_quarterly: dict[str, dict[str, float]] = (
+            self.dataset.get("treasuryQuarterlyRates") or {}
+        )
+        self.sorted_quarters: list[str] = sorted(self.treasury_quarterly.keys())
+        self.earliest_quarter: str = self.sorted_quarters[0] if self.sorted_quarters else self.earliest_date
+        self.latest_quarter: str = self.sorted_quarters[-1] if self.sorted_quarters else ""
+
         self.currency_map: dict[str, dict[str, Any]] = {}
         for c in self.dataset.get("currencies", []):
             code = str(c.get("code", "")).upper()
             if code:
                 self.currency_map[code] = dict(c, code=code)
 
-        # Macro lookup indices
         self.macro_by_iso2: dict[str, dict[str, Any]] = {}
         self.macro_by_iso3: dict[str, dict[str, Any]] = {}
         self.macro_by_name: dict[str, dict[str, Any]] = {}
@@ -594,12 +645,15 @@ class FxEngine:
             iso2 = str(m.get("iso2", "")).upper()
             iso3 = str(m.get("iso3", "")).upper()
             name = str(m.get("name", "")).lower()
+            name_de = str(m.get("nameDe", "")).lower()
             if iso2:
                 self.macro_by_iso2[iso2] = m
             if iso3:
                 self.macro_by_iso3[iso3] = m
             if name:
                 self.macro_by_name[name] = m
+            if name_de:
+                self.macro_by_name[name_de] = m
 
     def normalize_currency(self, code: str) -> str:
         """Validate and normalize a currency code."""
@@ -609,6 +663,15 @@ class FxEngine:
         if norm not in self.currency_map and norm != self.base_currency:
             raise ValueError(f"Unsupported currency code: {norm}")
         return norm
+
+    def _is_daily_currency(self, code: str) -> bool:
+        if code == self.base_currency:
+            return True
+        sample = self.rates_by_date.get(self.latest_date, {})
+        if code in sample:
+            return True
+        meta = self.currency_map.get(code)
+        return bool(meta and meta.get("ecbReference"))
 
     def resolve_effective_date(
         self,
@@ -640,13 +703,84 @@ class FxEngine:
             f"No FX reference rate found for {req_date} within {max_fallback_days} fallback days"
         )
 
-    def _get_eur_rate_decimal(self, day_rates: dict[str, float], code: str) -> Decimal:
-        """Retrieve the EUR rate for a currency as an exact Decimal."""
-        if code == self.base_currency:
-            return Decimal("1")
-        if code not in day_rates:
-            raise ValueError(f"Missing {self.base_currency}->{code} rate for effective date")
-        return Decimal(str(day_rates[code]))
+    def _resolve_pair_context(
+        self,
+        from_norm: str,
+        to_norm: str,
+        date: str | None = None,
+        max_fallback_days: int = 10,
+    ) -> tuple[str, str, int, Decimal, Decimal, str]:
+        both_daily = self._is_daily_currency(from_norm) and self._is_daily_currency(to_norm)
+        if both_daily:
+            req_date, eff_date, fallback_days = self.resolve_effective_date(date, max_fallback_days)
+            day_rates = self.rates_by_date[eff_date]
+            r_from = Decimal("1") if from_norm == self.base_currency else Decimal(str(day_rates[from_norm]))
+            r_to = Decimal("1") if to_norm == self.base_currency else Decimal(str(day_rates[to_norm]))
+            to_meta = self.currency_map.get(to_norm)
+            from_meta = self.currency_map.get(from_norm)
+            source = (
+                (to_norm != self.base_currency and to_meta and to_meta.get("source"))
+                or (from_norm != self.base_currency and from_meta and from_meta.get("source"))
+                or self.dataset.get("source")
+                or "ecb-eurofxref-hist-90d"
+            )
+            return req_date, eff_date, fallback_days, r_from, r_to, str(source)
+
+        explicit_date = str(date).strip() if date else ""
+        if explicit_date:
+            try:
+                req_d = datetime.date.fromisoformat(explicit_date)
+            except ValueError as err:
+                raise ValueError(f"Invalid ISO date (expected YYYY-MM-DD): {explicit_date}") from err
+        else:
+            req_d = None
+
+        if explicit_date and self.latest_quarter and explicit_date <= self.latest_quarter:
+            if explicit_date < self.earliest_quarter:
+                raise ValueError(
+                    f"Requested date {explicit_date} precedes earliest available rate date {self.earliest_quarter}"
+                )
+            chosen_q = None
+            for q_str in reversed(self.sorted_quarters):
+                if q_str <= explicit_date:
+                    chosen_q = q_str
+                    break
+            if not chosen_q:
+                raise ValueError(f"No US Treasury reference rate found for {explicit_date}")
+            q_map = {
+                **(self.rates_by_date.get(chosen_q) or {}),
+                **(self.treasury_quarterly.get(chosen_q) or {}),
+            }
+            r_from_q = _resolve_rate_from_map_with_pegs(q_map, from_norm, self.base_currency)
+            r_to_q = _resolve_rate_from_map_with_pegs(q_map, to_norm, self.base_currency)
+            if r_from_q is None or r_to_q is None:
+                raise ValueError(f"Missing {self.base_currency} rate for {from_norm}->{to_norm} on {chosen_q}")
+            q_d = datetime.date.fromisoformat(chosen_q)
+            fb_days = (req_d - q_d).days if req_d is not None else 0
+            return explicit_date, chosen_q, fb_days, r_from_q, r_to_q, "us-treasury-fiscaldata"
+
+        req_date, eff_date, fallback_days = self.resolve_effective_date(
+            explicit_date or None, max_fallback_days
+        )
+        day_rates = self.rates_by_date.get(eff_date) or {}
+        latest_q_map = self.treasury_quarterly.get(self.latest_quarter) or {} if self.latest_quarter else {}
+        combined_spot = {**latest_q_map, **day_rates, **self.spot_rates}
+        r_from_s = _resolve_rate_from_map_with_pegs(combined_spot, from_norm, self.base_currency)
+        r_to_s = _resolve_rate_from_map_with_pegs(combined_spot, to_norm, self.base_currency)
+        if r_from_s is None or r_to_s is None:
+            raise ValueError(f"Missing {self.base_currency} rate for {from_norm}->{to_norm}")
+        used_open_er = (
+            (from_norm != self.base_currency and from_norm in self.spot_rates and not self._is_daily_currency(from_norm))
+            or (to_norm != self.base_currency and to_norm in self.spot_rates and not self._is_daily_currency(to_norm))
+        )
+        return (
+            req_date,
+            eff_date,
+            fallback_days,
+            r_from_s,
+            r_to_s,
+            "open.er-api.com" if used_open_er else "us-treasury-fiscaldata",
+        )
 
     def resolve_rate(
         self,
@@ -666,17 +800,15 @@ class FxEngine:
             raise ValueError(f"Unsupported rounding_mode: {rounding_mode}")
         mode = ROUNDING_MODES[mode_key]
 
-        req_date, eff_date, fallback_days = self.resolve_effective_date(date, max_fallback_days)
-        day_rates = self.rates_by_date[eff_date]
+        req_date, eff_date, fallback_days, r_from, r_to, source = self._resolve_pair_context(
+            from_norm, to_norm, date=date, max_fallback_days=max_fallback_days
+        )
 
         triangulated_via: str | None = None
         if from_norm == to_norm:
             rate_dec = Decimal("1")
             inv_rate_dec = Decimal("1")
         else:
-            r_from = self._get_eur_rate_decimal(day_rates, from_norm)
-            r_to = self._get_eur_rate_decimal(day_rates, to_norm)
-            # Cross rate: 1 FROM = (r_to / r_from) TO
             rate_dec = r_to / r_from
             inv_rate_dec = r_from / r_to
             if from_norm != self.base_currency and to_norm != self.base_currency:
@@ -685,15 +817,6 @@ class FxEngine:
         q = Decimal("1") if rate_decimals == 0 else Decimal(10) ** -rate_decimals
         rounded_rate_dec = rate_dec.quantize(q, rounding=mode)
         rounded_inv_dec = inv_rate_dec.quantize(q, rounding=mode)
-
-        to_meta = self.currency_map.get(to_norm)
-        from_meta = self.currency_map.get(from_norm)
-        source = (
-            (to_norm != self.base_currency and to_meta and to_meta.get("source"))
-            or (from_norm != self.base_currency and from_meta and from_meta.get("source"))
-            or self.dataset.get("source")
-            or "ecb-eurofxref-hist-90d"
-        )
 
         return ResolvedRate(
             from_ccy=from_norm,
@@ -735,6 +858,9 @@ class FxEngine:
             raise ValueError(f"Unsupported rounding_mode: {rounding_mode}")
         mode = ROUNDING_MODES[mode_key]
 
+        _, _, _, r_from, r_to, _ = self._resolve_pair_context(
+            from_norm, to_norm, date=date, max_fallback_days=max_fallback_days
+        )
         resolved = self.resolve_rate(
             from_norm,
             to_norm,
@@ -742,14 +868,11 @@ class FxEngine:
             max_fallback_days=max_fallback_days,
             rounding_mode=rounding_mode,
         )
-        day_rates = self.rates_by_date[resolved.effective_rate_date]
 
         q = Decimal("1") if decimals == 0 else Decimal(10) ** -decimals
         if from_norm == to_norm:
             converted_dec = amt_dec.quantize(q, rounding=mode)
         else:
-            r_from = self._get_eur_rate_decimal(day_rates, from_norm)
-            r_to = self._get_eur_rate_decimal(day_rates, to_norm)
             converted_dec = (amt_dec * r_to / r_from).quantize(q, rounding=mode)
 
         return ConversionResult(
@@ -782,9 +905,17 @@ class FxEngine:
         """Compute cross-currency rates and statistics across a date range."""
         from_norm = self.normalize_currency(from_ccy)
         to_norm = self.normalize_currency(to_ccy)
+        both_daily = self._is_daily_currency(from_norm) and self._is_daily_currency(to_norm)
 
-        start_iso = str(start_date).strip() if start_date else self.earliest_date
-        end_iso = str(end_date).strip() if end_date else self.latest_date
+        default_start = self.earliest_date if both_daily else self.earliest_quarter
+        default_end = (
+            self.latest_date
+            if both_daily
+            else (self.spot_date if self.spot_date > self.latest_date else self.latest_date)
+        )
+
+        start_iso = str(start_date).strip() if start_date else default_start
+        end_iso = str(end_date).strip() if end_date else default_end
 
         try:
             start_d = datetime.date.fromisoformat(start_iso)
@@ -796,11 +927,54 @@ class FxEngine:
             raise ValueError(f"start_date ({start_iso}) must be <= end_date ({end_iso})")
 
         points: list[dict[str, Any]] = []
-        for d_str in self.sorted_dates:
-            if d_str < start_iso or d_str > end_iso:
-                continue
-            res = self.resolve_rate(from_norm, to_norm, date=d_str, max_fallback_days=0)
-            points.append({"date": d_str, "rate": res.rate})
+        series_source = str(self.dataset.get("source", "ecb-eurofxref-hist-90d"))
+
+        if both_daily:
+            for d_str in self.sorted_dates:
+                if d_str < start_iso or d_str > end_iso:
+                    continue
+                res = self.resolve_rate(from_norm, to_norm, date=d_str, max_fallback_days=0)
+                points.append({"date": d_str, "rate": res.rate})
+        else:
+            used_tr = False
+            used_spot = False
+            q6 = Decimal("0.000001")
+            for q_str in self.sorted_quarters:
+                if q_str < start_iso or q_str > end_iso:
+                    continue
+                q_map = {
+                    **(self.rates_by_date.get(q_str) or {}),
+                    **(self.treasury_quarterly.get(q_str) or {}),
+                }
+                rf = _resolve_rate_from_map_with_pegs(q_map, from_norm, self.base_currency)
+                rt = _resolve_rate_from_map_with_pegs(q_map, to_norm, self.base_currency)
+                if rf is None or rt is None:
+                    continue
+                r_val = 1.0 if from_norm == to_norm else float((rt / rf).quantize(q6, rounding=ROUND_HALF_EVEN))
+                points.append({"date": q_str, "rate": r_val})
+                used_tr = True
+
+            spot_pt_date = self.spot_date if self.spot_date > self.latest_date else self.latest_date
+            last_pt = points[-1]["date"] if points else ""
+            if start_iso <= spot_pt_date <= end_iso and (not last_pt or spot_pt_date > last_pt):
+                combined_spot = {
+                    **(self.treasury_quarterly.get(self.latest_quarter) or {}),
+                    **(self.rates_by_date.get(self.latest_date) or {}),
+                    **self.spot_rates,
+                }
+                rf = _resolve_rate_from_map_with_pegs(combined_spot, from_norm, self.base_currency)
+                rt = _resolve_rate_from_map_with_pegs(combined_spot, to_norm, self.base_currency)
+                if rf is not None and rt is not None:
+                    r_val = 1.0 if from_norm == to_norm else float((rt / rf).quantize(q6, rounding=ROUND_HALF_EVEN))
+                    points.append({"date": spot_pt_date, "rate": r_val})
+                    used_spot = True
+
+            if used_tr and used_spot:
+                series_source = "us-treasury-fiscaldata + open.er-api"
+            elif used_tr:
+                series_source = "us-treasury-fiscaldata"
+            else:
+                series_source = "open.er-api.com"
 
         if not points:
             return RateSeriesResult(
@@ -815,7 +989,7 @@ class FxEngine:
                 first=None,
                 last=None,
                 change_pct=None,
-                source=self.dataset.get("source", "ecb-eurofxref-hist-90d"),
+                source=series_source,
                 points=[],
                 is_live=bool(self.dataset.get("_is_live", False)),
                 fallback=bool(self.dataset.get("_fallback", False)),
@@ -827,7 +1001,6 @@ class FxEngine:
         first_rate = rates[0]
         last_rate = rates[-1]
 
-        # Audit-grade Decimal mean & changePct
         sum_dec = sum(Decimal(str(r)) for r in rates)
         mean_dec = (sum_dec / Decimal(len(rates))).quantize(Decimal("0.000001"), rounding=ROUND_HALF_EVEN)
         first_dec = Decimal(str(first_rate))
@@ -848,7 +1021,7 @@ class FxEngine:
             first=first_rate,
             last=last_rate,
             change_pct=float(change_pct_dec),
-            source=self.dataset.get("source", "ecb-eurofxref-hist-90d"),
+            source=series_source,
             points=points,
             is_live=bool(self.dataset.get("_is_live", False)),
             fallback=bool(self.dataset.get("_fallback", False)),
@@ -962,12 +1135,14 @@ class FxEngine:
         base_ccy = self.normalize_currency(base or self.base_currency)
         req_date, eff_date, fallback_days = self.resolve_effective_date(date, max_fallback_days)
         day_rates = self.rates_by_date.get(eff_date, {})
+        has_global_spot = date is None and bool(self.spot_rates)
 
         if symbols is None:
             target_codes = [
                 c
                 for c in sorted(self.currency_map.keys())
-                if c != base_ccy and (c == self.base_currency or c in day_rates)
+                if c != base_ccy
+                and (c == self.base_currency or c in day_rates or (has_global_spot and c in self.spot_rates))
             ]
         elif isinstance(symbols, str):
             target_codes = [
@@ -978,7 +1153,12 @@ class FxEngine:
 
         rates_out: dict[str, float] = {}
         for code in target_codes:
-            res = self.resolve_rate(base_ccy, code, date=eff_date, max_fallback_days=0)
+            res = self.resolve_rate(
+                base_ccy,
+                code,
+                date=eff_date if date is not None else None,
+                max_fallback_days=max_fallback_days,
+            )
             rates_out[code] = res.rate
 
         is_live = bool(self.dataset.get("_is_live", False))
@@ -1010,6 +1190,7 @@ class FxEngine:
                 "iso2": m["iso2"],
                 "iso3": m["iso3"],
                 "name": m["name"],
+                "name_de": m.get("nameDe") or m["name"],
                 "region": m.get("region"),
                 "currency": m.get("currency"),
                 "latest_year": m.get("latestYear") or m.get("latest_year"),
@@ -1064,14 +1245,10 @@ def resolve_live_engine(
         merged_rates = dict(base_seed.get("rates", {}))
         for d_str, day_rates in ecb.rates.items():
             existing = dict(merged_rates.get(d_str, {}))
-            usd = day_rates.get("USD") or existing.get("USD") or 1.1
             merged_day = {
                 **existing,
                 **day_rates,
                 "BGN": day_rates.get("BGN") or existing.get("BGN") or 1.9558,
-                "TWD": day_rates.get("TWD") or existing.get("TWD") or round(usd * 32.52, 4),
-                "AED": day_rates.get("AED") or existing.get("AED") or round(usd * 3.6725, 4),
-                "SAR": day_rates.get("SAR") or existing.get("SAR") or round(usd * 3.75, 4),
             }
             merged_rates[d_str] = merged_day
 

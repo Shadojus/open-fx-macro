@@ -9,6 +9,8 @@ from typing import Any
 
 ALLOWLISTED_HOSTS: frozenset[str] = frozenset({
     "www.ecb.europa.eu",
+    "open.er-api.com",
+    "api.fiscaldata.treasury.gov",
     "api.frankfurter.app",
     "api.frankfurter.dev",
     "api.statistiken.bundesbank.de",
@@ -21,6 +23,10 @@ OFFICIAL_URLS: dict[str, str] = {
     "ecb_daily": "https://www.ecb.europa.eu/stats/eurofxref/eurofxref-daily.xml",
     "ecbHist90d": "https://www.ecb.europa.eu/stats/eurofxref/eurofxref-hist-90d.xml",
     "ecb_hist_90d": "https://www.ecb.europa.eu/stats/eurofxref/eurofxref-hist-90d.xml",
+    "openErEur": "https://open.er-api.com/v6/latest/EUR",
+    "open_er_eur": "https://open.er-api.com/v6/latest/EUR",
+    "usTreasuryRates": "https://api.fiscaldata.treasury.gov/services/api/fiscal_service/v1/accounting/od/rates_of_exchange?page[size]=300&sort=-record_date",
+    "us_treasury_rates": "https://api.fiscaldata.treasury.gov/services/api/fiscal_service/v1/accounting/od/rates_of_exchange?page[size]=300&sort=-record_date",
     "frankfurterLatest": "https://api.frankfurter.dev/v1/latest",
     "frankfurter_latest": "https://api.frankfurter.dev/v1/latest",
     "bundesbankBbex3": "https://api.statistiken.bundesbank.de/rest/data/BBEX3",
@@ -104,10 +110,7 @@ class ParsedFxFeed(dict):
 
 
 def is_allowed_source_url(raw_url: Any) -> AllowedUrlResult:
-    """Validate that a URL is strictly HTTPS and points to an allowlisted central-bank host.
-
-    Prevents SSRF, credentialed URLs, non-HTTPS schemes, and arbitrary host egress.
-    """
+    """Validate that a URL is strictly HTTPS and points to an allowlisted central-bank host."""
     if not isinstance(raw_url, str) or not raw_url.strip():
         return AllowedUrlResult(allowed=False, url=None, host=None, reason="URL must be a non-empty string")
 
@@ -141,10 +144,7 @@ def is_allowed_source_url(raw_url: Any) -> AllowedUrlResult:
 
 
 def parse_ecb_xml(xml_text: str) -> ParsedFxFeed:
-    """Zero-dependency ECB eurofxref XML parser using stdlib xml.etree.ElementTree.
-
-    Handles XML namespaces, daily single-date cubes, and 90-day multi-date historical cubes.
-    """
+    """Zero-dependency ECB eurofxref XML parser using stdlib xml.etree.ElementTree."""
     if not isinstance(xml_text, str) or "<Cube" not in xml_text:
         raise ValueError("Invalid ECB XML: missing <Cube> elements")
 
@@ -187,10 +187,7 @@ def parse_ecb_xml(xml_text: str) -> ParsedFxFeed:
 
 
 def fetch_allowed_text(url: str, timeout: float = 15.0, retries: int = 1) -> str:
-    """Perform an allowlisted HTTPS GET request returning response text.
-
-    Features a 15s default timeout and 1 automatic retry on ECONNRESET / transient socket errors.
-    """
+    """Perform an allowlisted HTTPS GET request returning response text."""
     check = is_allowed_source_url(url)
     if not check.allowed:
         raise ValueError(f"Blocked source URL: {check.reason}")
@@ -201,8 +198,8 @@ def fetch_allowed_text(url: str, timeout: float = 15.0, retries: int = 1) -> str
             req = urllib.request.Request(
                 check.url,  # type: ignore[arg-type]
                 headers={
-                    "User-Agent": "open-fx-macro/1.0.0 (+https://github.com/shadojus/open-fx-macro)",
-                    "Accept": "application/xml, text/xml, */*",
+                    "User-Agent": "open-fx-macro/2.0.0 (+https://github.com/shadojus/open-fx-macro)",
+                    "Accept": "application/json, application/xml, text/xml, */*",
                 },
             )
             with urllib.request.urlopen(req, timeout=timeout) as resp:

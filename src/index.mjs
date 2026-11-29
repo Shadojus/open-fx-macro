@@ -1,16 +1,22 @@
-import { readFileSync } from 'node:fs';
+import { readFileSync, existsSync } from 'node:fs';
+import { gunzipSync } from 'node:zlib';
 import {
   ALLOWLISTED_HOSTS,
   OFFICIAL_URLS,
+  TREASURY_DESC_TO_ISO,
   isAllowedSourceUrl,
   parseEcbXml,
   parseFrankfurterJson,
+  parseOpenErJson,
+  parseUsTreasuryJson,
   parseBundesbankSdmx,
   parseSnbRates,
   parseWorldBankIndicator,
   fetchAllowedText,
   fetchEcbDaily,
   fetchEcbHist90d,
+  fetchOpenErLatest,
+  fetchUsTreasuryRates,
   fetchFrankfurter,
   fetchWorldBankIndicator
 } from './sources.mjs';
@@ -18,21 +24,56 @@ import {
 export {
   ALLOWLISTED_HOSTS,
   OFFICIAL_URLS,
+  TREASURY_DESC_TO_ISO,
   isAllowedSourceUrl,
   parseEcbXml,
   parseFrankfurterJson,
+  parseOpenErJson,
+  parseUsTreasuryJson,
   parseBundesbankSdmx,
   parseSnbRates,
   parseWorldBankIndicator,
   fetchAllowedText,
   fetchEcbDaily,
   fetchEcbHist90d,
+  fetchOpenErLatest,
+  fetchUsTreasuryRates,
   fetchFrankfurter,
   fetchWorldBankIndicator
 };
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const VALID_ROUNDING_MODES = new Set(['half-even', 'half-up', 'floor', 'ceil']);
+
+const STATUTORY_ANCHOR_PEGS = Object.freeze({
+  XPF: { anchor: 'EUR', mult: 119.33174 },
+  FKP: { anchor: 'GBP', mult: 1 },
+  GIP: { anchor: 'GBP', mult: 1 },
+  SHP: { anchor: 'GBP', mult: 1 },
+  GGP: { anchor: 'GBP', mult: 1 },
+  JEP: { anchor: 'GBP', mult: 1 },
+  IMP: { anchor: 'GBP', mult: 1 },
+  FOK: { anchor: 'DKK', mult: 1 },
+  KID: { anchor: 'AUD', mult: 1 },
+  TVD: { anchor: 'AUD', mult: 1 },
+  BTN: { anchor: 'INR', mult: 1 },
+  MOP: { anchor: 'HKD', mult: 1.03 },
+  AWG: { anchor: 'USD', mult: 1.79 },
+  CNH: { anchor: 'CNY', mult: 1 }
+});
+
+function resolveRateFromMapWithPegs(map, code, baseCurrency = 'EUR') {
+  if (code === baseCurrency) return 1;
+  if (map && map[code] !== undefined && map[code] !== null) return map[code];
+  if (code === 'XCG' && map?.ANG != null) return map.ANG;
+  if (code === 'ANG' && map?.XCG != null) return map.XCG;
+  const peg = STATUTORY_ANCHOR_PEGS[code];
+  if (peg) {
+    const anchorVal = peg.anchor === baseCurrency ? 1 : map?.[peg.anchor];
+    if (anchorVal != null) return Number((anchorVal * peg.mult).toPrecision(8));
+  }
+  return null;
+}
 
 function parseDecimalToScaledBigInt(value) {
   const str = typeof value === 'number' ? value.toString() : String(value).trim();
@@ -57,9 +98,6 @@ function parseDecimalToScaledBigInt(value) {
   return { intVal, scale };
 }
 
-/**
- * Divide rational (numerator / denominator) and round to `decimals` using exact BigInt arithmetic.
- */
 function divideAndRoundRational(numerator, denominator, decimals = 4, roundingMode = 'half-even') {
   if (!Number.isInteger(decimals) || decimals < 0 || decimals > 12) {
     throw new RangeError(`decimals must be an integer between 0 and 12 (got ${decimals})`);
@@ -152,6 +190,13 @@ export function createFxEngine(dataset, sourcesManifest = { sources: [] }) {
   const latestDate = sortedDates[sortedDates.length - 1];
   const earliestDate = sortedDates[0];
 
+  const spotRates = dataset.spotRates || {};
+  const spotDate = dataset.spotDate || latestDate;
+  const treasuryQuarterly = dataset.treasuryQuarterlyRates || {};
+  const sortedQuarters = Object.keys(treasuryQuarterly).sort();
+  const earliestQuarter = sortedQuarters[0] || earliestDate;
+  const latestQuarter = sortedQuarters[sortedQuarters.length - 1] || '';
+
   const currencyMap = new Map();
   for (const c of dataset.currencies || []) {
     currencyMap.set(c.code.toUpperCase(), Object.freeze({ ...c, code: c.code.toUpperCase() }));
@@ -165,6 +210,9 @@ export function createFxEngine(dataset, sourcesManifest = { sources: [] }) {
     macroByIso2.set(m.iso2.toUpperCase(), frozen);
     macroByIso3.set(m.iso3.toUpperCase(), frozen);
     macroByName.set(m.name.toLowerCase(), frozen);
+    if (m.nameDe) {
+      macroByName.set(String(m.nameDe).toLowerCase(), frozen);
+    }
   }
 
   function normalizeCurrency(code) {
@@ -178,6 +226,13 @@ export function createFxEngine(dataset, sourcesManifest = { sources: [] }) {
     return norm;
   }
 
+  function isDailyCurrency(code) {
+    if (code === baseCurrency) return true;
+    const daySample = dataset.rates[latestDate] || {};
+    if (daySample[code] !== undefined) return true;
+    return Boolean(currencyMap.get(code)?.ecbReference);
+  }
+
   function resolveEffectiveDate(requestedDateInput, maxFallbackDays = 14) {
     const requestedDate = requestedDateInput ? String(requestedDateInput).trim() : latestDate;
     assertValidDate(requestedDate);
@@ -187,7 +242,6 @@ export function createFxEngine(dataset, sourcesManifest = { sources: [] }) {
       );
     }
 
-    // If requestedDate is after latestDate, step back up to maxFallbackDays
     for (let offset = 0; offset <= maxFallbackDays; offset++) {
       const candidate = stepBackDate(requestedDate, offset);
       if (dataset.rates[candidate]) {
@@ -205,15 +259,93 @@ export function createFxEngine(dataset, sourcesManifest = { sources: [] }) {
     );
   }
 
-  function getEurRateRational(dayRates, code) {
-    if (code === baseCurrency) {
-      return { intVal: 1n, scale: 0 };
+  function resolvePairContext(from, to, requestedDateInput, maxFallbackDays = 14) {
+    const bothDaily = isDailyCurrency(from) && isDailyCurrency(to);
+    if (bothDaily) {
+      const { requestedDate, effectiveRateDate, fallbackDays } = resolveEffectiveDate(
+        requestedDateInput,
+        maxFallbackDays
+      );
+      const dayRates = dataset.rates[effectiveRateDate] || {};
+      const fromEur = from === baseCurrency ? 1 : dayRates[from];
+      const toEur = to === baseCurrency ? 1 : dayRates[to];
+      if (fromEur === undefined || toEur === undefined) {
+        throw new RangeError(`Missing ${baseCurrency} rate on ${effectiveRateDate}`);
+      }
+      const toMeta = currencyMap.get(to);
+      const fromMeta = currencyMap.get(from);
+      const source =
+        (to !== baseCurrency && toMeta?.source) ||
+        (from !== baseCurrency && fromMeta?.source) ||
+        dataset.source ||
+        'ecb-eurofxref-hist-90d';
+      return { requestedDate, effectiveRateDate, fallbackDays, fromEur, toEur, source };
     }
-    const raw = dayRates[code];
-    if (raw === undefined || raw === null) {
-      throw new RangeError(`Missing ${baseCurrency}->${code} rate for effective date`);
+
+    const explicitDate = requestedDateInput ? String(requestedDateInput).trim() : '';
+    if (explicitDate) {
+      assertValidDate(explicitDate);
     }
-    return parseDecimalToScaledBigInt(raw);
+
+    // Historical quarter-end lookup for non-ECB world currencies via US Treasury FiscalData
+    if (explicitDate && latestQuarter && explicitDate <= latestQuarter) {
+      if (explicitDate < earliestQuarter) {
+        throw new RangeError(
+          `Requested date ${explicitDate} precedes earliest available rate date ${earliestQuarter}`
+        );
+      }
+      let chosenQ = null;
+      for (let i = sortedQuarters.length - 1; i >= 0; i--) {
+        if (sortedQuarters[i] <= explicitDate) {
+          chosenQ = sortedQuarters[i];
+          break;
+        }
+      }
+      if (!chosenQ) {
+        throw new RangeError(
+          `No US Treasury reference rate found for ${explicitDate}`
+        );
+      }
+      const qMap = { ...(dataset.rates[chosenQ] || {}), ...(treasuryQuarterly[chosenQ] || {}) };
+      const fromEur = resolveRateFromMapWithPegs(qMap, from, baseCurrency);
+      const toEur = resolveRateFromMapWithPegs(qMap, to, baseCurrency);
+      if (fromEur == null || toEur == null) {
+        throw new RangeError(`Missing ${baseCurrency} rate for ${from}->${to} on ${chosenQ}`);
+      }
+      return {
+        requestedDate: explicitDate,
+        effectiveRateDate: chosenQ,
+        fallbackDays: diffDays(explicitDate, chosenQ),
+        fromEur,
+        toEur,
+        source: 'us-treasury-fiscaldata'
+      };
+    }
+
+    // Spot resolution for non-ECB world currencies (Open Exchange Rates + ECB + Treasury fallback)
+    const { requestedDate, effectiveRateDate, fallbackDays } = resolveEffectiveDate(
+      explicitDate || undefined,
+      maxFallbackDays
+    );
+    const dayRates = dataset.rates[effectiveRateDate] || {};
+    const latestQMap = latestQuarter ? (treasuryQuarterly[latestQuarter] || {}) : {};
+    const combinedSpot = { ...latestQMap, ...dayRates, ...spotRates };
+    const fromEur = resolveRateFromMapWithPegs(combinedSpot, from, baseCurrency);
+    const toEur = resolveRateFromMapWithPegs(combinedSpot, to, baseCurrency);
+    if (fromEur == null || toEur == null) {
+      throw new RangeError(`Missing ${baseCurrency} rate for ${from}->${to}`);
+    }
+    const usedOpenEr =
+      (from !== baseCurrency && spotRates[from] != null && !isDailyCurrency(from)) ||
+      (to !== baseCurrency && spotRates[to] != null && !isDailyCurrency(to));
+    return {
+      requestedDate,
+      effectiveRateDate,
+      fallbackDays,
+      fromEur,
+      toEur,
+      source: usedOpenEr ? 'open.er-api.com' : 'us-treasury-fiscaldata'
+    };
   }
 
   function resolveRate(fromInput, toInput, options = {}) {
@@ -223,11 +355,7 @@ export function createFxEngine(dataset, sourcesManifest = { sources: [] }) {
     const rateDecimals = options.rateDecimals ?? 6;
     const roundingMode = options.roundingMode ?? 'half-even';
 
-    const { requestedDate, effectiveRateDate, fallbackDays } = resolveEffectiveDate(
-      options.date,
-      maxFallbackDays
-    );
-    const dayRates = dataset.rates[effectiveRateDate];
+    const ctx = resolvePairContext(from, to, options.date, maxFallbackDays);
 
     let rate;
     let inverseRate;
@@ -237,9 +365,8 @@ export function createFxEngine(dataset, sourcesManifest = { sources: [] }) {
       rate = 1;
       inverseRate = 1;
     } else {
-      const fromR = getEurRateRational(dayRates, from);
-      const toR = getEurRateRational(dayRates, to);
-      // crossRate = (toR.intVal / 10^toR.scale) / (fromR.intVal / 10^fromR.scale)
+      const fromR = parseDecimalToScaledBigInt(ctx.fromEur);
+      const toR = parseDecimalToScaledBigInt(ctx.toEur);
       const num = toR.intVal * 10n ** BigInt(fromR.scale);
       const den = fromR.intVal * 10n ** BigInt(toR.scale);
       rate = divideAndRoundRational(num, den, rateDecimals, roundingMode);
@@ -249,23 +376,15 @@ export function createFxEngine(dataset, sourcesManifest = { sources: [] }) {
       }
     }
 
-    const toMeta = currencyMap.get(to);
-    const fromMeta = currencyMap.get(from);
-    const source =
-      (to !== baseCurrency && toMeta?.source) ||
-      (from !== baseCurrency && fromMeta?.source) ||
-      dataset.source ||
-      'ecb-eurofxref-hist-90d';
-
     return {
       from,
       to,
       rate,
       inverseRate,
-      requestedDate,
-      effectiveRateDate,
-      fallbackDays,
-      source,
+      requestedDate: ctx.requestedDate,
+      effectiveRateDate: ctx.effectiveRateDate,
+      fallbackDays: ctx.fallbackDays,
+      source: ctx.source,
       triangulatedVia,
       isLive: Boolean(dataset._isLive),
       fallback: Boolean(dataset._fallback)
@@ -282,6 +401,7 @@ export function createFxEngine(dataset, sourcesManifest = { sources: [] }) {
     const roundingMode = options.roundingMode ?? 'half-even';
     const maxFallbackDays = options.maxFallbackDays ?? 14;
 
+    const ctx = resolvePairContext(from, to, options.date, maxFallbackDays);
     const resolved = resolveRate(from, to, {
       date: options.date,
       maxFallbackDays,
@@ -292,11 +412,9 @@ export function createFxEngine(dataset, sourcesManifest = { sources: [] }) {
     if (from === to) {
       converted = roundDecimal(amount, decimals, roundingMode);
     } else {
-      const dayRates = dataset.rates[resolved.effectiveRateDate];
       const amtR = parseDecimalToScaledBigInt(amount);
-      const fromR = getEurRateRational(dayRates, from);
-      const toR = getEurRateRational(dayRates, to);
-      // amount * (toR / fromR)
+      const fromR = parseDecimalToScaledBigInt(ctx.fromEur);
+      const toR = parseDecimalToScaledBigInt(ctx.toEur);
       const num = amtR.intVal * toR.intVal * 10n ** BigInt(fromR.scale);
       const den = fromR.intVal * 10n ** BigInt(amtR.scale + toR.scale);
       converted = divideAndRoundRational(num, den, decimals, roundingMode);
@@ -328,9 +446,14 @@ export function createFxEngine(dataset, sourcesManifest = { sources: [] }) {
       maxFallbackDays
     );
     const dayRates = dataset.rates[effectiveRateDate] || {};
+    const hasGlobalSpot = !options.date && Object.keys(spotRates).length > 0;
 
     let targetCodes = Array.from(currencyMap.keys()).filter(
-      (c) => c !== base && (c === baseCurrency || dayRates[c] !== undefined)
+      (c) =>
+        c !== base &&
+        (c === baseCurrency ||
+          dayRates[c] !== undefined ||
+          (hasGlobalSpot && spotRates[c] !== undefined))
     );
     if (options.symbols) {
       const syms = Array.isArray(options.symbols)
@@ -344,7 +467,10 @@ export function createFxEngine(dataset, sourcesManifest = { sources: [] }) {
 
     const rates = {};
     for (const code of targetCodes) {
-      const res = resolveRate(base, code, { date: effectiveRateDate, maxFallbackDays: 0 });
+      const res = resolveRate(base, code, {
+        date: options.date ? effectiveRateDate : undefined,
+        maxFallbackDays
+      });
       rates[code] = res.rate;
     }
 
@@ -364,8 +490,12 @@ export function createFxEngine(dataset, sourcesManifest = { sources: [] }) {
   function rateSeries(fromInput, toInput, options = {}) {
     const from = normalizeCurrency(fromInput);
     const to = normalizeCurrency(toInput);
-    const startDate = options.startDate ? String(options.startDate).trim() : earliestDate;
-    const endDate = options.endDate ? String(options.endDate).trim() : latestDate;
+    const bothDaily = isDailyCurrency(from) && isDailyCurrency(to);
+    const defaultStart = bothDaily ? earliestDate : earliestQuarter;
+    const defaultEnd = bothDaily ? latestDate : (spotDate > latestDate ? spotDate : latestDate);
+
+    const startDate = options.startDate ? String(options.startDate).trim() : defaultStart;
+    const endDate = options.endDate ? String(options.endDate).trim() : defaultEnd;
     assertValidDate(startDate);
     assertValidDate(endDate);
     if (startDate > endDate) {
@@ -373,13 +503,71 @@ export function createFxEngine(dataset, sourcesManifest = { sources: [] }) {
     }
 
     const points = [];
-    for (const date of sortedDates) {
-      if (date < startDate || date > endDate) continue;
-      const res = resolveRate(from, to, { date, maxFallbackDays: 0 });
-      points.push({ date, rate: res.rate });
+    let seriesSource = dataset.source || 'ecb-eurofxref-hist-90d';
+
+    if (bothDaily) {
+      for (const date of sortedDates) {
+        if (date < startDate || date > endDate) continue;
+        const res = resolveRate(from, to, { date, maxFallbackDays: 0 });
+        points.push({ date, rate: res.rate });
+      }
+    } else {
+      let usedTreasury = false;
+      let usedSpot = false;
+      for (const qDate of sortedQuarters) {
+        if (qDate < startDate || qDate > endDate) continue;
+        const qMap = { ...(dataset.rates[qDate] || {}), ...(treasuryQuarterly[qDate] || {}) };
+        const fVal = resolveRateFromMapWithPegs(qMap, from, baseCurrency);
+        const tVal = resolveRateFromMapWithPegs(qMap, to, baseCurrency);
+        if (fVal == null || tVal == null) continue;
+        const fromR = parseDecimalToScaledBigInt(fVal);
+        const toR = parseDecimalToScaledBigInt(tVal);
+        const rate =
+          from === to
+            ? 1
+            : divideAndRoundRational(
+                toR.intVal * 10n ** BigInt(fromR.scale),
+                fromR.intVal * 10n ** BigInt(toR.scale),
+                6,
+                'half-even'
+              );
+        points.push({ date: qDate, rate });
+        usedTreasury = true;
+      }
+
+      const spotPtDate = spotDate > latestDate ? spotDate : latestDate;
+      const lastPt = points.length ? points[points.length - 1].date : '';
+      if (spotPtDate >= startDate && spotPtDate <= endDate && (!lastPt || spotPtDate > lastPt)) {
+        const combinedSpot = {
+          ...(treasuryQuarterly[latestQuarter] || {}),
+          ...(dataset.rates[latestDate] || {}),
+          ...spotRates
+        };
+        const fVal = resolveRateFromMapWithPegs(combinedSpot, from, baseCurrency);
+        const tVal = resolveRateFromMapWithPegs(combinedSpot, to, baseCurrency);
+        if (fVal != null && tVal != null) {
+          const fromR = parseDecimalToScaledBigInt(fVal);
+          const toR = parseDecimalToScaledBigInt(tVal);
+          const rate =
+            from === to
+              ? 1
+              : divideAndRoundRational(
+                  toR.intVal * 10n ** BigInt(fromR.scale),
+                  fromR.intVal * 10n ** BigInt(toR.scale),
+                  6,
+                  'half-even'
+                );
+          points.push({ date: spotPtDate, rate });
+          usedSpot = true;
+        }
+      }
+
+      if (usedTreasury && usedSpot) seriesSource = 'us-treasury-fiscaldata + open.er-api';
+      else if (usedTreasury) seriesSource = 'us-treasury-fiscaldata';
+      else seriesSource = 'open.er-api.com';
     }
 
-      if (points.length === 0) {
+    if (points.length === 0) {
       return {
         from,
         to,
@@ -392,7 +580,7 @@ export function createFxEngine(dataset, sourcesManifest = { sources: [] }) {
         first: null,
         last: null,
         changePct: null,
-        source: dataset.source || 'ecb-eurofxref-hist-90d',
+        source: seriesSource,
         points: [],
         isLive: Boolean(dataset._isLive),
         fallback: Boolean(dataset._fallback)
@@ -424,7 +612,7 @@ export function createFxEngine(dataset, sourcesManifest = { sources: [] }) {
       first,
       last,
       changePct,
-      source: dataset.source || 'ecb-eurofxref-hist-90d',
+      source: seriesSource,
       points,
       isLive: Boolean(dataset._isLive),
       fallback: Boolean(dataset._fallback)
@@ -525,6 +713,7 @@ export function createFxEngine(dataset, sourcesManifest = { sources: [] }) {
       iso2: m.iso2,
       iso3: m.iso3,
       name: m.name,
+      nameDe: m.nameDe || m.name,
       region: m.region,
       currency: m.currency,
       latestYear: m.latestYear,
@@ -545,10 +734,13 @@ export function createFxEngine(dataset, sourcesManifest = { sources: [] }) {
       generatedAt: dataset.generatedAt,
       baseCurrency,
       source: dataset.source,
+      spotSource: dataset.spotSource || 'open.er-api.com',
+      treasurySource: dataset.treasurySource || 'us-treasury-fiscaldata',
       macroSource: dataset.macroSource,
       earliestDate,
       latestDate,
       businessDays: sortedDates.length,
+      treasuryQuarters: sortedQuarters.length,
       currencyCount: currencyMap.size,
       countryCount: macroByIso2.size
     };
@@ -569,10 +761,15 @@ export function createFxEngine(dataset, sourcesManifest = { sources: [] }) {
   };
 }
 
-// Default singleton engine backed by bundled data/seed.json & data/SOURCES.json
-const defaultSeed = JSON.parse(
-  readFileSync(new URL('../data/seed.json', import.meta.url), 'utf8')
-);
+function loadBundledDataset() {
+  const gzUrl = new URL('../data/fx-world.json.gz', import.meta.url);
+  if (existsSync(gzUrl)) {
+    return JSON.parse(gunzipSync(readFileSync(gzUrl)).toString('utf8'));
+  }
+  return JSON.parse(readFileSync(new URL('../data/seed.json', import.meta.url), 'utf8'));
+}
+
+const defaultSeed = loadBundledDataset();
 const defaultSources = JSON.parse(
   readFileSync(new URL('../data/SOURCES.json', import.meta.url), 'utf8')
 );
@@ -589,10 +786,6 @@ export function clearLiveCache() {
   _liveEngineCache = { engine: null, timestamp: 0 };
 }
 
-/**
- * Resolve an FxEngine backed by live ECB reference rates (10-minute cache, 15s timeout, 1-retry on ECONNRESET)
- * with automatic offline seed fallback ({ isLive, fallback } metadata).
- */
 export async function resolveLiveEngine(options = {}) {
   const now = Date.now();
   const useCustomFetch = typeof options.fetchImpl === 'function';
@@ -619,21 +812,49 @@ export async function resolveLiveEngine(options = {}) {
     const mergedRates = { ...defaultSeed.rates };
     for (const [date, dayRates] of Object.entries(ecb.rates || {})) {
       const existing = mergedRates[date] || {};
-      const usd = dayRates.USD || existing.USD || 1.1;
       mergedRates[date] = {
         ...existing,
         ...dayRates,
-        BGN: dayRates.BGN ?? existing.BGN ?? 1.9558,
-        TWD: dayRates.TWD ?? existing.TWD ?? Number((usd * 32.52).toFixed(4)),
-        AED: dayRates.AED ?? existing.AED ?? Number((usd * 3.6725).toFixed(4)),
-        SAR: dayRates.SAR ?? existing.SAR ?? Number((usd * 3.75).toFixed(4))
+        BGN: dayRates.BGN ?? existing.BGN ?? 1.9558
       };
+    }
+
+    const mergedSpot = { ...(defaultSeed.spotRates || {}) };
+    let activeSpotDate = defaultSeed.spotDate || '';
+    const mergedTreasury = { ...(defaultSeed.treasuryQuarterlyRates || {}) };
+
+    if (!useCustomFetch) {
+      const [erRes, trRes] = await Promise.allSettled([
+        fetchOpenErLatest({ timeoutMs: options.timeoutMs ?? 10000, retries: 1 }),
+        fetchUsTreasuryRates({
+          timeoutMs: options.timeoutMs ?? 10000,
+          retries: 1,
+          eurUsdByDate: Object.fromEntries(
+            Object.entries(mergedRates)
+              .filter(([, m]) => m.USD > 0)
+              .map(([d, m]) => [d, m.USD])
+          )
+        })
+      ]);
+      if (erRes.status === 'fulfilled') {
+        const d0 = erRes.value.dates[0];
+        Object.assign(mergedSpot, erRes.value.rates[d0] || {});
+        if (d0) activeSpotDate = d0;
+      }
+      if (trRes.status === 'fulfilled') {
+        for (const [q, qm] of Object.entries(trRes.value.rates || {})) {
+          mergedTreasury[q] = { ...(mergedTreasury[q] || {}), ...qm };
+        }
+      }
     }
 
     const liveDataset = {
       ...defaultSeed,
       source: ecb.source || 'ecb-eurofxref-hist-90d',
       rates: mergedRates,
+      spotRates: mergedSpot,
+      spotDate: activeSpotDate,
+      treasuryQuarterlyRates: mergedTreasury,
       _isLive: true,
       _fallback: false
     };

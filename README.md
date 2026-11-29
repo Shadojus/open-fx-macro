@@ -2,10 +2,12 @@
 
 Zero-dependency Official Central-Bank Reference FX Rates, audit-grade triangular converter with automatic weekend/holiday backward resolution, and Sovereign Macro Indicators (GDP, CPI inflation, population).
 
+**Live Tool:** <https://open-fx-macro.shadojus.com> (part of [shadojus.com/open](https://shadojus.com/open)).
+
 ## Features
 
 - **Zero External Dependencies** — Pure Node.js ESM (`>= 22.5`, built-in `node:sqlite`, `node:http`, `node:crypto`) and pure Python 3.9+ stdlib (`python/`).
-- **34 Reference Currencies & 64 Business Days** — Bundled ECB `eurofxref` 90-day reference rate series (`EUR` base + 33 quoted currencies) and 62 sovereign macro snapshots (`World Bank Open Indicators v2`, `CC BY 4.0`).
+- **167 World Currencies & 241 Economies (`1995–2025`)** — Combines ECB `eurofxref` daily/90-day reference rates (31 ECB currencies, 129 business days), Open Exchange Rates global EUR spot rates (166 currencies), U.S. Treasury FiscalData multi-quarter historical rates (151 currencies across 15 quarters), and 241 World Bank CPI & sovereign macro snapshots (`1995–2025`, `CC BY 4.0`).
 - **Audit-Grade Triangular FX Engine** — Exact `BigInt`-scaled rational decimal arithmetic through `EUR`, supporting `half-even` (banker's), `half-up`, `floor`, and `ceil` rounding modes.
 - **Automatic Weekend & Holiday Backward Resolution** — `resolveRate(from, to, { date })` automatically resolves TARGET2 weekends and holidays backward to the last published ECB business day, returning `{ rate, requestedDate, effectiveRateDate, fallbackDays, source, triangulatedVia }`.
 - **Official Central-Bank Parsers & Allowlisted HTTPS Fetchers** — Built-in zero-dep parsers for ECB `eurofxref` daily/90d XML, Frankfurter JSON, Deutsche Bundesbank SDMX (JSON/XML), Swiss National Bank (SNB) CSV, and World Bank Open Indicators v2 JSON, guarded by a strict HTTPS host allowlist.

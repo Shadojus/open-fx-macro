@@ -1,7 +1,7 @@
 {
   "name": "@shadojus/open-fx-macro",
-  "version": "1.0.0",
-  "description": "Zero-dependency official central-bank reference FX rates, triangular converter with weekend/holiday backward resolution, and sovereign macro indicators (ECB, Bundesbank, SNB, Frankfurter, World Bank).",
+  "version": "2.0.0",
+  "description": "Zero-dependency global central-bank & reference FX rates (167 ISO-4217 currencies: ECB, Open Exchange Rates, U.S. Treasury FiscalData), triangular EUR converter, and World Bank CPI macro indicators (241 economies, 1995-2025).",
   "type": "module",
   "main": "./src/index.mjs",
   "types": "./src/index.d.ts",
@@ -23,6 +23,7 @@
   "files": [
     "src/",
     "data/SOURCES.json",
+    "data/fx-world.json.gz",
     "data/seed.json",
     "tools/build-data.mjs",
     "README.md",
@@ -39,6 +40,7 @@
     "fx",
     "forex",
     "ecb",
+    "us-treasury",
     "exchange-rates",
     "currency-converter",
     "macroeconomics",

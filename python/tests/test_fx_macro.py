@@ -108,6 +108,8 @@ class TestSsrfAllowlistRejection(unittest.TestCase):
     def test_allowlisted_urls_accepted(self) -> None:
         urls = [
             "https://www.ecb.europa.eu/stats/eurofxref/eurofxref-daily.xml",
+            "https://open.er-api.com/v6/latest/EUR",
+            "https://api.fiscaldata.treasury.gov/services/api/fiscal_service/v1/accounting/od/rates_of_exchange",
             "https://api.frankfurter.app/latest",
             "https://api.frankfurter.dev/v1/latest",
             "https://api.statistiken.bundesbank.de/rest/data/BBEX3",
@@ -390,16 +392,41 @@ class TestEngineAndLists(unittest.TestCase):
 
     def test_list_currencies_and_countries(self) -> None:
         currencies = list_currencies()
-        self.assertGreater(len(currencies), 20)
+        self.assertGreaterEqual(len(currencies), 165)
         codes = {c["code"] for c in currencies}
         self.assertIn("EUR", codes)
         self.assertIn("USD", codes)
+        self.assertIn("NGN", codes)
+        self.assertIn("EGP", codes)
+        self.assertIn("ARS", codes)
+        self.assertIn("VND", codes)
 
         countries = list_countries()
-        self.assertGreater(len(countries), 20)
+        self.assertGreaterEqual(len(countries), 215)
         iso2_set = {c["iso2"] for c in countries}
         self.assertIn("US", iso2_set)
         self.assertIn("DE", iso2_set)
+        self.assertIn("NG", iso2_set)
+        self.assertIn("EG", iso2_set)
+        self.assertIn("EU", iso2_set)
+
+    def test_global_non_ecb_conversion_and_treasury_series(self) -> None:
+        spot = convert(100, "EUR", "NGN", decimals=2)
+        self.assertGreater(spot.converted, 10000)
+        self.assertEqual(spot.source, "open.er-api.com")
+
+        hist = convert(100, "EUR", "EGP", date="2025-08-10", decimals=2)
+        self.assertEqual(hist.effective_rate_date, "2025-06-30")
+        self.assertEqual(hist.source, "us-treasury-fiscaldata")
+        self.assertGreater(hist.converted, 1000)
+
+        ser = rate_series("EUR", "AED")
+        self.assertGreaterEqual(ser.count, 15)
+        self.assertEqual(ser.source, "us-treasury-fiscaldata + open.er-api")
+
+        inf_de = inflation_adjust(1000.0, "DE", from_year=1995, to_year=2025, decimals=2)
+        self.assertGreater(inf_de.adjusted_amount, 1500.0)
+        self.assertEqual(len(inf_de.annual_rates), 30)
 
     def test_november_2026_ecb_rates_and_cli(self) -> None:
         from shadojus_fx_macro.cli import main as cli_main
@@ -434,7 +461,12 @@ class TestEngineAndLists(unittest.TestCase):
             if not path.is_file():
                 continue
             parts = set(path.parts)
-            if ".git" in parts or "__pycache__" in parts or "node_modules" in parts or path.suffix == ".sqlite":
+            if (
+                ".git" in parts
+                or "__pycache__" in parts
+                or "node_modules" in parts
+                or path.suffix in {".sqlite", ".gz"}
+            ):
                 continue
             try:
                 content = path.read_text(encoding="utf-8")

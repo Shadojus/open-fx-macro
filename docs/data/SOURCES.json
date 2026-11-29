@@ -1,9 +1,11 @@
 {
-  "schemaVersion": "1.0.0",
+  "schemaVersion": "2.0.0",
   "project": "@shadojus/open-fx-macro",
-  "updatedAt": "2026-03-31T16:00:00Z",
+  "updatedAt": "2026-11-29T00:00:00Z",
   "allowlistedHosts": [
     "www.ecb.europa.eu",
+    "open.er-api.com",
+    "api.fiscaldata.treasury.gov",
     "api.frankfurter.app",
     "api.frankfurter.dev",
     "api.statistiken.bundesbank.de",
@@ -33,6 +35,30 @@
       "cadence": "TARGET2 business days ~16:00 CET",
       "license": "ECB Copyright — Free reuse with attribution",
       "licenseUrl": "https://www.ecb.europa.eu/home/disclaimer/html/index.en.html",
+      "category": "fx"
+    },
+    {
+      "id": "open-er-api",
+      "name": "ExchangeRate-API Open Access — Global Spot Reference Rates (166 ISO-4217 Currencies)",
+      "institution": "ExchangeRate-API (Open Access)",
+      "url": "https://open.er-api.com/v6/latest/EUR",
+      "format": "json",
+      "baseCurrency": "EUR",
+      "cadence": "Daily",
+      "license": "Open Access — Attribution",
+      "licenseUrl": "https://www.exchangerate-api.com/docs/free",
+      "category": "fx"
+    },
+    {
+      "id": "us-treasury-fiscaldata",
+      "name": "U.S. Treasury Fiscal Data — Treasury Reporting Rates of Exchange (Global Multi-Quarter History)",
+      "institution": "U.S. Department of the Treasury, Bureau of the Fiscal Service",
+      "url": "https://api.fiscaldata.treasury.gov/services/api/fiscal_service/v1/accounting/od/rates_of_exchange",
+      "format": "json",
+      "baseCurrency": "USD",
+      "cadence": "Quarterly",
+      "license": "U.S. Government Public Domain",
+      "licenseUrl": "https://fiscaldata.treasury.gov/api-documentation/",
       "category": "fx"
     },
     {
@@ -75,7 +101,7 @@
     },
     {
       "id": "worldbank-indicators-v2",
-      "name": "World Bank Open Indicators API v2 (GDP, CPI Inflation, Population)",
+      "name": "World Bank Open Indicators API v2 (GDP, CPI Inflation 1995-2025, Population)",
       "institution": "The World Bank Group",
       "url": "https://api.worldbank.org/v2/country/{iso}/indicator/FP.CPI.TOTL.ZG?format=json",
       "indicators": {

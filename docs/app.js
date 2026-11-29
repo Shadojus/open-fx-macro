@@ -39,10 +39,40 @@
       codes: ['USD', 'CAD', 'BRL', 'MXN', 'ZAR', 'TRY', 'ILS', 'AED', 'SAR']
     },
     all: {
-      name: 'All Currencies (34)',
+      name: 'All Currencies (167)',
       codes: [] // filled dynamically
     }
   };
+
+  const STATUTORY_ANCHOR_PEGS = {
+    XPF: { anchor: 'EUR', mult: 119.33174 },
+    FKP: { anchor: 'GBP', mult: 1 },
+    GIP: { anchor: 'GBP', mult: 1 },
+    SHP: { anchor: 'GBP', mult: 1 },
+    GGP: { anchor: 'GBP', mult: 1 },
+    JEP: { anchor: 'GBP', mult: 1 },
+    IMP: { anchor: 'GBP', mult: 1 },
+    FOK: { anchor: 'DKK', mult: 1 },
+    KID: { anchor: 'AUD', mult: 1 },
+    TVD: { anchor: 'AUD', mult: 1 },
+    BTN: { anchor: 'INR', mult: 1 },
+    MOP: { anchor: 'HKD', mult: 1.03 },
+    AWG: { anchor: 'USD', mult: 1.79 },
+    CNH: { anchor: 'CNY', mult: 1 }
+  };
+
+  function resolveFromMapWithPegs(map, code, baseCurrency = 'EUR') {
+    if (code === baseCurrency) return 1;
+    if (map && map[code] != null) return map[code];
+    if (code === 'XCG' && map?.ANG != null) return map.ANG;
+    if (code === 'ANG' && map?.XCG != null) return map.XCG;
+    const peg = STATUTORY_ANCHOR_PEGS[code];
+    if (peg) {
+      const anchorVal = peg.anchor === baseCurrency ? 1 : map?.[peg.anchor];
+      if (anchorVal != null) return Number((anchorVal * peg.mult).toPrecision(8));
+    }
+    return null;
+  }
 
   // Convert ISO-2 country code to emoji flag
   function iso2ToFlag(iso2) {
@@ -195,6 +225,12 @@
       this.earliestDate = this.sortedDates[0];
       this.latestDate = this.sortedDates[this.sortedDates.length - 1];
 
+      this.spotRates = dataset.spotRates || {};
+      this.spotDate = dataset.spotDate || this.latestDate;
+      this.treasuryQuarterly = dataset.treasuryQuarterlyRates || {};
+      this.sortedQuarters = Object.keys(this.treasuryQuarterly).sort();
+      this.latestQuarter = this.sortedQuarters[this.sortedQuarters.length - 1] || '';
+
       this.currencyMap = new Map();
       for (const c of dataset.currencies || []) {
         this.currencyMap.set(c.code.toUpperCase(), c);
@@ -204,6 +240,27 @@
       for (const m of dataset.macro || []) {
         this.macroByIso2.set(m.iso2.toUpperCase(), m);
       }
+    }
+
+    isEcbCurrency(code) {
+      if (code === this.baseCurrency) return true;
+      return Boolean(this.currencyMap.get(code)?.ecbReference);
+    }
+
+    resolveMergedMapForDate(isoDate) {
+      const dayRates = this.dataset.rates[isoDate] || {};
+      if (this.latestQuarter && isoDate <= this.latestQuarter) {
+        let qPick = this.sortedQuarters[0];
+        for (let i = this.sortedQuarters.length - 1; i >= 0; i--) {
+          if (this.sortedQuarters[i] <= isoDate) {
+            qPick = this.sortedQuarters[i];
+            break;
+          }
+        }
+        return { ...(this.treasuryQuarterly[qPick] || {}), ...dayRates };
+      }
+      const latestQ = this.latestQuarter ? (this.treasuryQuarterly[this.latestQuarter] || {}) : {};
+      return { ...latestQ, ...this.spotRates, ...dayRates };
     }
 
     resolveEffectiveDate(requestedDateInput, maxFallbackDays = 14) {
@@ -247,7 +304,7 @@
       if (code === this.baseCurrency) {
         return { intVal: 1n, scale: 0 };
       }
-      const raw = dayRates[code];
+      const raw = resolveFromMapWithPegs(dayRates, code, this.baseCurrency);
       if (raw === undefined || raw === null) {
         throw new RangeError(`Missing ${this.baseCurrency}->${code} rate`);
       }
@@ -262,7 +319,7 @@
       const roundingMode = options.roundingMode ?? 'half-even';
 
       const dateResolution = this.resolveEffectiveDate(options.date, maxFallbackDays);
-      const dayRates = this.dataset.rates[dateResolution.effectiveRateDate] || {};
+      const dayRates = this.resolveMergedMapForDate(options.date ? dateResolution.effectiveRateDate : this.spotDate);
 
       let rate = 1;
       let inverseRate = 1;
@@ -276,8 +333,10 @@
         const den = fromR.intVal * (10n ** BigInt(toR.scale));
         rate = divideAndRoundRational(num, den, rateDecimals, roundingMode);
         inverseRate = divideAndRoundRational(den, num, rateDecimals, roundingMode);
-        numStr = (toCode === 'EUR' ? 1 : dayRates[toCode]).toString();
-        denStr = (fromCode === 'EUR' ? 1 : dayRates[fromCode]).toString();
+        const toRaw = resolveFromMapWithPegs(dayRates, toCode, this.baseCurrency);
+        const fromRaw = resolveFromMapWithPegs(dayRates, fromCode, this.baseCurrency);
+        numStr = (toCode === 'EUR' ? 1 : toRaw).toString();
+        denStr = (fromCode === 'EUR' ? 1 : fromRaw).toString();
       }
 
       return {
@@ -304,10 +363,10 @@
       if (from === to) {
         converted = roundDecimal(amount, decimals, roundingMode);
       } else {
-        const dayRates = this.dataset.rates[resolved.effectiveRateDate];
+        const dayRates = this.resolveMergedMapForDate(options.date ? resolved.effectiveRateDate : this.spotDate);
         const amtR = parseDecimalToScaledBigInt(amount);
-        const fromR = this.getEurRateRational(dayRates, from);
-        const toR = this.getEurRateRational(dayRates, to);
+        const fromR = this.getEurRateRational(dayRates, from.toUpperCase());
+        const toR = this.getEurRateRational(dayRates, to.toUpperCase());
         const num = amtR.intVal * toR.intVal * (10n ** BigInt(fromR.scale));
         const den = fromR.intVal * (10n ** BigInt(amtR.scale + toR.scale));
         converted = divideAndRoundRational(num, den, decimals, roundingMode);
@@ -333,10 +392,37 @@
     }
 
     rateSeries(from, to) {
+      const fUp = from.toUpperCase();
+      const tUp = to.toUpperCase();
+      const bothEcb = this.isEcbCurrency(fUp) && this.isEcbCurrency(tUp);
       const points = [];
-      for (const date of this.sortedDates) {
-        const res = this.resolveRate(from, to, { date, maxFallbackDays: 0 });
-        points.push({ date, rate: res.rate });
+
+      if (bothEcb) {
+        for (const date of this.sortedDates) {
+          const res = this.resolveRate(fUp, tUp, { date, maxFallbackDays: 0 });
+          points.push({ date, rate: res.rate });
+        }
+      } else {
+        for (const qDate of this.sortedQuarters) {
+          const qMap = { ...(this.dataset.rates[qDate] || {}), ...(this.treasuryQuarterly[qDate] || {}) };
+          const fVal = resolveFromMapWithPegs(qMap, fUp, this.baseCurrency);
+          const tVal = resolveFromMapWithPegs(qMap, tUp, this.baseCurrency);
+          if (fVal == null || tVal == null) continue;
+          const fromR = parseDecimalToScaledBigInt(fVal);
+          const toR = parseDecimalToScaledBigInt(tVal);
+          const r = fUp === tUp ? 1 : divideAndRoundRational(
+            toR.intVal * (10n ** BigInt(fromR.scale)),
+            fromR.intVal * (10n ** BigInt(toR.scale)),
+            6,
+            'half-even'
+          );
+          points.push({ date: qDate, rate: r });
+        }
+        const spotPtDate = this.spotDate > this.latestDate ? this.spotDate : this.latestDate;
+        if (!points.length || spotPtDate > points[points.length - 1].date) {
+          const spotRes = this.resolveRate(fUp, tUp, {});
+          points.push({ date: spotPtDate, rate: spotRes.rate });
+        }
       }
 
       if (points.length === 0) return null;

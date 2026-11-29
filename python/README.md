@@ -1,6 +1,6 @@
 # shadojus-fx-macro
 
-Zero-dependency Python 3.9+ library for audit-grade European Central Bank (ECB) foreign exchange reference rates, triangular cross-currency conversion through `EUR`, backward date resolution for weekends/holidays, and sovereign macroeconomic indicators (GDP, population, CPI inflation adjustment).
+Zero-dependency Python 3.9+ library for audit-grade global foreign exchange reference rates (167 ISO-4217 currencies: ECB `eurofxref`, Open Exchange Rates spot, and U.S. Treasury FiscalData multi-quarter history), triangular cross-currency conversion through `EUR`, backward date resolution for weekends/holidays, and World Bank macroeconomic & CPI inflation indicators (241 economies, `1995–2025`).
 
 ## Features
 

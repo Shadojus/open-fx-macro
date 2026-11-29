@@ -6,18 +6,24 @@
  */
 
 import fs, { readFileSync, writeFileSync, unlinkSync, existsSync, mkdirSync } from 'node:fs';
+import zlib from 'node:zlib';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
-import { fetchEcbHist90d } from '../src/sources.mjs';
+import { fetchEcbHist90d, fetchOpenErLatest, fetchUsTreasuryRates } from '../src/sources.mjs';
 
 const ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const DEFAULT_SEED_PATH = resolve(ROOT, 'data/seed.json');
+const DEFAULT_GZ_PATH = resolve(ROOT, 'data/fx-world.json.gz');
 const DEFAULT_SOURCES_PATH = resolve(ROOT, 'data/SOURCES.json');
 const DEFAULT_DB_PATH = resolve(ROOT, 'data/fx-macro.sqlite');
 const SYNC_SEED_TARGETS = [
   resolve(ROOT, 'docs/data/seed.json'),
   resolve(ROOT, 'python/src/shadojus_fx_macro/data/seed.json')
+];
+const SYNC_GZ_TARGETS = [
+  DEFAULT_GZ_PATH,
+  resolve(ROOT, 'python/src/shadojus_fx_macro/data/fx-world.json.gz')
 ];
 const SYNC_SOURCES_TARGETS = [
   resolve(ROOT, 'docs/data/SOURCES.json'),
@@ -38,16 +44,32 @@ export async function buildDatabase({
     const ecb = await fetchEcbHist90d();
     for (const [date, dayRates] of Object.entries(ecb.rates)) {
       const existing = seed.rates[date] || {};
-      const usd = dayRates.USD || existing.USD || 1.1;
       seed.rates[date] = {
         ...existing,
         ...dayRates,
-        BGN: dayRates.BGN ?? existing.BGN ?? 1.9558,
-        TWD: dayRates.TWD ?? existing.TWD ?? Number((usd * 32.52).toFixed(4)),
-        AED: dayRates.AED ?? existing.AED ?? Number((usd * 3.6725).toFixed(4)),
-        SAR: dayRates.SAR ?? existing.SAR ?? Number((usd * 3.75).toFixed(4))
+        BGN: dayRates.BGN ?? existing.BGN ?? 1.9558
       };
     }
+    try {
+      const er = await fetchOpenErLatest();
+      const d0 = er.dates[0];
+      if (d0 && er.rates[d0]) {
+        seed.spotRates = { ...(seed.spotRates || {}), ...er.rates[d0] };
+        seed.spotDate = d0;
+      }
+    } catch { /* keep bundled spotRates */ }
+    try {
+      const eurUsdByDate = {};
+      for (const [d, m] of Object.entries(seed.rates)) {
+        if (m.USD > 0) eurUsdByDate[d] = m.USD;
+      }
+      const tr = await fetchUsTreasuryRates({ eurUsdByDate });
+      seed.treasuryQuarterlyRates = seed.treasuryQuarterlyRates || {};
+      for (const [q, qm] of Object.entries(tr.rates)) {
+        seed.treasuryQuarterlyRates[q] = { ...(seed.treasuryQuarterlyRates[q] || {}), ...qm };
+      }
+    } catch { /* keep bundled treasuryQuarterlyRates */ }
+
     const allDates = Object.keys(seed.rates).sort();
     const orderedRates = {};
     for (const d of allDates) orderedRates[d] = seed.rates[d];
@@ -63,10 +85,15 @@ export async function buildDatabase({
 
   if (!inMemory) {
     const seedText = JSON.stringify(seed, null, 2) + '\n';
+    const gzBuf = zlib.gzipSync(Buffer.from(JSON.stringify(seed), 'utf8'), { level: 9 });
     const sourcesText = JSON.stringify(sources, null, 2) + '\n';
     for (const target of SYNC_SEED_TARGETS) {
       mkdirSync(dirname(target), { recursive: true });
       writeFileSync(target, seedText, 'utf8');
+    }
+    for (const target of SYNC_GZ_TARGETS) {
+      mkdirSync(dirname(target), { recursive: true });
+      writeFileSync(target, gzBuf);
     }
     for (const target of SYNC_SOURCES_TARGETS) {
       mkdirSync(dirname(target), { recursive: true });
@@ -103,6 +130,7 @@ export async function buildDatabase({
       CREATE TABLE currencies (
         code TEXT PRIMARY KEY,
         name TEXT NOT NULL,
+        name_de TEXT NOT NULL,
         symbol TEXT NOT NULL,
         minor_unit INTEGER NOT NULL,
         ecb_reference INTEGER NOT NULL,
@@ -119,10 +147,26 @@ export async function buildDatabase({
 
       CREATE INDEX idx_fx_rates_currency_date ON fx_rates (currency, rate_date);
 
+      CREATE TABLE treasury_quarterly_rates (
+        quarter_date TEXT NOT NULL,
+        currency TEXT NOT NULL,
+        eur_rate REAL NOT NULL,
+        PRIMARY KEY (quarter_date, currency),
+        FOREIGN KEY (currency) REFERENCES currencies(code)
+      );
+
+      CREATE TABLE spot_rates (
+        currency TEXT PRIMARY KEY,
+        eur_rate REAL NOT NULL,
+        spot_date TEXT NOT NULL,
+        FOREIGN KEY (currency) REFERENCES currencies(code)
+      );
+
       CREATE TABLE macro_countries (
         iso2 TEXT PRIMARY KEY,
         iso3 TEXT NOT NULL UNIQUE,
         name TEXT NOT NULL,
+        name_de TEXT NOT NULL,
         region TEXT NOT NULL,
         currency TEXT NOT NULL,
         latest_year INTEGER NOT NULL,
@@ -143,7 +187,7 @@ export async function buildDatabase({
     `);
 
     const insertMeta = db.prepare('INSERT INTO metadata (key, value) VALUES (?, ?)');
-    insertMeta.run('schemaVersion', String(seed.schemaVersion || '1.0.0'));
+    insertMeta.run('schemaVersion', String(seed.schemaVersion || '2.0.0'));
     insertMeta.run('generatedAt', String(seed.generatedAt || ''));
     insertMeta.run('baseCurrency', String(seed.baseCurrency || 'EUR'));
     insertMeta.run('source', String(seed.source || 'ecb-eurofxref-hist-90d'));
@@ -156,11 +200,21 @@ export async function buildDatabase({
       insertSource.run(s.id, s.name, s.institution, s.url, s.format, s.cadence, s.license, s.category);
     }
 
+    const validCcys = new Set();
     const insertCurrency = db.prepare(
-      'INSERT INTO currencies (code, name, symbol, minor_unit, ecb_reference, source) VALUES (?, ?, ?, ?, ?, ?)'
+      'INSERT INTO currencies (code, name, name_de, symbol, minor_unit, ecb_reference, source) VALUES (?, ?, ?, ?, ?, ?, ?)'
     );
     for (const c of seed.currencies || []) {
-      insertCurrency.run(c.code, c.name, c.symbol, c.minorUnit, c.ecbReference ? 1 : 0, c.source);
+      validCcys.add(c.code);
+      insertCurrency.run(
+        c.code,
+        c.name,
+        c.nameDe || c.name,
+        c.symbol,
+        c.minorUnit,
+        c.ecbReference ? 1 : 0,
+        c.source
+      );
     }
 
     const insertRate = db.prepare(
@@ -170,14 +224,42 @@ export async function buildDatabase({
     db.exec('BEGIN');
     for (const [date, dayRates] of Object.entries(seed.rates || {})) {
       for (const [ccy, val] of Object.entries(dayRates)) {
+        if (!validCcys.has(ccy)) continue;
         insertRate.run(date, ccy, val);
         rateRows += 1;
       }
     }
     db.exec('COMMIT');
 
+    const insertTreasury = db.prepare(
+      'INSERT INTO treasury_quarterly_rates (quarter_date, currency, eur_rate) VALUES (?, ?, ?)'
+    );
+    let treasuryRows = 0;
+    db.exec('BEGIN');
+    for (const [qDate, qRates] of Object.entries(seed.treasuryQuarterlyRates || {})) {
+      for (const [ccy, val] of Object.entries(qRates)) {
+        if (!validCcys.has(ccy)) continue;
+        insertTreasury.run(qDate, ccy, val);
+        treasuryRows += 1;
+      }
+    }
+    db.exec('COMMIT');
+
+    const insertSpot = db.prepare(
+      'INSERT INTO spot_rates (currency, eur_rate, spot_date) VALUES (?, ?, ?)'
+    );
+    const spotDate = String(seed.spotDate || '');
+    let spotRows = 0;
+    db.exec('BEGIN');
+    for (const [ccy, val] of Object.entries(seed.spotRates || {})) {
+      if (!validCcys.has(ccy)) continue;
+      insertSpot.run(ccy, val, spotDate);
+      spotRows += 1;
+    }
+    db.exec('COMMIT');
+
     const insertCountry = db.prepare(
-      'INSERT INTO macro_countries (iso2, iso3, name, region, currency, latest_year, gdp_usd, gdp_per_capita_usd, population, source, license) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+      'INSERT INTO macro_countries (iso2, iso3, name, name_de, region, currency, latest_year, gdp_usd, gdp_per_capita_usd, population, source, license) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
     );
     const insertCpi = db.prepare(
       'INSERT INTO macro_cpi (iso2, year, cpi_pct) VALUES (?, ?, ?)'
@@ -189,6 +271,7 @@ export async function buildDatabase({
         m.iso2,
         m.iso3,
         m.name,
+        m.nameDe || m.name,
         m.region,
         m.currency,
         m.latestYear,
@@ -210,6 +293,8 @@ export async function buildDatabase({
       sources: db.prepare('SELECT COUNT(*) AS n FROM sources').get().n,
       currencies: db.prepare('SELECT COUNT(*) AS n FROM currencies').get().n,
       fxRates: rateRows,
+      treasuryQuarterlyRows: treasuryRows,
+      spotRows,
       businessDays: db.prepare('SELECT COUNT(DISTINCT rate_date) AS n FROM fx_rates').get().n,
       countries: db.prepare('SELECT COUNT(*) AS n FROM macro_countries').get().n,
       cpiRows

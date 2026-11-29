@@ -4,15 +4,15 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "shadojus-fx-macro"
-version = "1.0.0"
-description = "Zero-dependency Python engine for ECB FX rates, cross-currency triangulation, and sovereign macro data"
+version = "2.0.0"
+description = "Zero-dependency Python engine for global FX rates (167 ISO-4217 currencies: ECB, Open ER, U.S. Treasury), EUR triangulation, and World Bank CPI macro data (241 economies, 1995-2025)"
 readme = "README.md"
 requires-python = ">=3.9"
 license = { text = "MIT" }
 authors = [
     { name = "shadojus" }
 ]
-keywords = ["fx", "forex", "ecb", "macro", "currency-converter", "inflation", "cpi", "worldbank"]
+keywords = ["fx", "forex", "ecb", "us-treasury", "macro", "currency-converter", "inflation", "cpi", "worldbank"]
 classifiers = [
     "Development Status :: 5 - Production/Stable",
     "Intended Audience :: Financial and Insurance Industry",
@@ -33,4 +33,4 @@ open-fx-macro = "shadojus_fx_macro.cli:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-shadojus_fx_macro = ["data/*.json"]
+shadojus_fx_macro = ["data/*.json", "data/*.gz"]

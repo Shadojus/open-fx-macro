@@ -19,6 +19,8 @@ import {
   isAllowedSourceUrl,
   parseEcbXml,
   parseFrankfurterJson,
+  parseOpenErJson,
+  parseUsTreasuryJson,
   parseBundesbankSdmx,
   parseSnbRates,
   parseWorldBankIndicator,
@@ -34,15 +36,16 @@ import { buildDatabase } from '../tools/build-data.mjs';
 
 const ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)));
 
-test('dataset metadata and coverage meet spec (32+ currencies, ~60 countries)', () => {
+test('dataset metadata and coverage meet spec (165+ currencies, 215+ economies)', () => {
   const meta = getDatasetMeta();
   assert.equal(meta.baseCurrency, 'EUR');
-  assert.ok(meta.currencyCount >= 32, `expected >= 32 currencies, got ${meta.currencyCount}`);
-  assert.ok(meta.countryCount >= 60, `expected >= 60 countries, got ${meta.countryCount}`);
+  assert.ok(meta.currencyCount >= 165, `expected >= 165 currencies, got ${meta.currencyCount}`);
+  assert.ok(meta.countryCount >= 215, `expected >= 215 economies, got ${meta.countryCount}`);
   assert.ok(meta.businessDays >= 60, `expected >= 60 business days, got ${meta.businessDays}`);
+  assert.ok(meta.treasuryQuarters >= 12, `expected >= 12 Treasury quarters, got ${meta.treasuryQuarters}`);
   assert.equal(listCurrencies().length, meta.currencyCount);
   assert.equal(listCountries().length, meta.countryCount);
-  assert.ok(listSources().sources.length >= 6);
+  assert.ok(listSources().sources.length >= 8);
 });
 
 test('resolveRate performs EUR triangular cross-rate and weekend/holiday backward resolution', () => {
@@ -109,6 +112,27 @@ test('rateSeries returns ordered points and summary stats', () => {
   for (let i = 1; i < s.points.length; i++) {
     assert.ok(s.points[i].date > s.points[i - 1].date);
   }
+
+  // Global non-ECB currencies use US Treasury multi-quarter + Open ER spot curve
+  const sGlobal = rateSeries('EUR', 'AED');
+  assert.equal(sGlobal.from, 'EUR');
+  assert.equal(sGlobal.to, 'AED');
+  assert.ok(sGlobal.count >= 15, `expected >= 15 points for EUR->AED, got ${sGlobal.count}`);
+  assert.equal(sGlobal.source, 'us-treasury-fiscaldata + open.er-api');
+
+  const sCrossGlobal = rateSeries('USD', 'NGN');
+  assert.ok(sCrossGlobal.count >= 15);
+  assert.equal(sCrossGlobal.source, 'us-treasury-fiscaldata + open.er-api');
+
+  // Spot & historical Treasury conversion for non-ECB currencies
+  const spotNgn = convert(100, 'EUR', 'NGN', { decimals: 2 });
+  assert.ok(spotNgn.converted > 10000);
+  assert.equal(spotNgn.source, 'open.er-api.com');
+
+  const histEgp = convert(100, 'EUR', 'EGP', { date: '2025-08-10', decimals: 2 });
+  assert.equal(histEgp.effectiveRateDate, '2025-06-30');
+  assert.equal(histEgp.source, 'us-treasury-fiscaldata');
+  assert.ok(histEgp.converted > 1000);
 });
 
 test('macroSnapshot and inflationAdjust forward/backward compounding', () => {
@@ -134,10 +158,20 @@ test('macroSnapshot and inflationAdjust forward/backward compounding', () => {
   const zero = inflationAdjust(500, 'DE', 2022, 2022);
   assert.equal(zero.adjustedAmount, 500);
   assert.equal(zero.cumulativeInflationPct, 0);
+
+  // Full 1995-2025 global World Bank CPI coverage
+  const deLong = inflationAdjust(1000, 'DE', 1995, 2025, { decimals: 2 });
+  assert.ok(deLong.adjustedAmount > 1500 && deLong.adjustedAmount < 2200);
+  assert.equal(Object.keys(deLong.annualRates).length, 30);
+
+  const ngLong = inflationAdjust(1000, 'NG', 1995, 2025, { decimals: 2 });
+  assert.ok(ngLong.adjustedAmount > 10000);
 });
 
 test('HTTPS allowlist rejects non-HTTPS, credentials, and unapproved hosts', () => {
   assert.equal(isAllowedSourceUrl('https://www.ecb.europa.eu/stats/eurofxref/eurofxref-daily.xml').allowed, true);
+  assert.equal(isAllowedSourceUrl('https://open.er-api.com/v6/latest/EUR').allowed, true);
+  assert.equal(isAllowedSourceUrl('https://api.fiscaldata.treasury.gov/services/api/fiscal_service/v1/accounting/od/rates_of_exchange').allowed, true);
   assert.equal(isAllowedSourceUrl('https://api.worldbank.org/v2/country/US/indicator/FP.CPI.TOTL.ZG?format=json').allowed, true);
   assert.equal(isAllowedSourceUrl('http://www.ecb.europa.eu/stats/eurofxref/eurofxref-daily.xml').allowed, false);
   assert.equal(isAllowedSourceUrl('https://user:pass@www.ecb.europa.eu/stats/eurofxref/eurofxref-daily.xml').allowed, false);
@@ -171,6 +205,22 @@ test('central-bank & World Bank parsers normalize ECB XML, Frankfurter, Bundesba
 
   const frank = parseFrankfurterJson({ base: 'EUR', date: '2026-03-31', rates: { USD: 1.0842, GBP: 0.8364 } });
   assert.equal(frank.rates['2026-03-31'].GBP, 0.8364);
+
+  const openEr = parseOpenErJson({ result: 'success', base_code: 'EUR', time_last_update_unix: 1795910400, rates: { USD: 1.095, NGN: 1465.15 } });
+  assert.equal(openEr.source, 'open.er-api.com');
+  assert.ok(openEr.rates[openEr.dates[0]].NGN > 1000);
+
+  const trFeed = parseUsTreasuryJson(
+    {
+      data: [
+        { record_date: '2026-09-30', country_currency_desc: 'Euro Zone-Euro', exchange_rate: '0.881' },
+        { record_date: '2026-09-30', country_currency_desc: 'Egypt-Pound', exchange_rate: '48.50' }
+      ]
+    },
+    { eurUsdByDate: { '2026-09-30': 1.135 } }
+  );
+  assert.equal(trFeed.source, 'us-treasury-fiscaldata');
+  assert.ok(Math.abs(trFeed.rates['2026-09-30'].EGP - 1.135 * 48.5) < 1e-4);
 
   const bbkXml = `<Series BBK_STD_CURRENCY="USD"><Obs TIME_PERIOD="2026-03-31" OBS_VALUE="1.0842"/></Series>`;
   const bbk = parseBundesbankSdmx(bbkXml);
@@ -379,7 +429,13 @@ test('security hygiene: zero files in repository contain local workstation path 
 
   function walk(dir) {
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-      if (entry.name === '.git' || entry.name === 'node_modules' || entry.name === '__pycache__' || entry.name.endsWith('.sqlite')) {
+      if (
+        entry.name === '.git' ||
+        entry.name === 'node_modules' ||
+        entry.name === '__pycache__' ||
+        entry.name.endsWith('.sqlite') ||
+        entry.name.endsWith('.gz')
+      ) {
         continue;
       }
       const fullPath = join(dir, entry.name);
