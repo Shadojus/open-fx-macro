@@ -81,6 +81,8 @@ def round_decimal(value: Any, decimals: int = 4, rounding_mode: str = "half-even
         raise ValueError(f"Unsupported rounding_mode: {rounding_mode}")
     mode = ROUNDING_MODES[mode_key]
     val_dec = Decimal(str(value))
+    if not val_dec.is_finite():
+        raise ValueError("value must be a finite number")
     q = Decimal("1") if decimals == 0 else Decimal(10) ** -decimals
     rounded = val_dec.quantize(q, rounding=mode)
     return float(rounded)

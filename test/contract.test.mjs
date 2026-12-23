@@ -530,3 +530,20 @@ test('parallel live requests share one upstream fetch and failures are not repea
     clearLiveCache();
   }
 });
+
+test('extreme numeric input is rejected quickly instead of blocking the process', async () => {
+  const start = performance.now();
+  for (const value of ['1e999999999', '1e5000000', '1e-20000000', '9'.repeat(200_000)]) {
+    assert.throws(() => roundDecimal(value), RangeError);
+  }
+  assert.ok(performance.now() - start < 500);
+  assert.equal(roundDecimal(Number.MAX_VALUE), Number.MAX_VALUE);
+  assert.equal(roundDecimal(Number.MIN_VALUE), 0);
+  await assert.rejects(async () => convert(1e308, 'EUR', 'VND'), RangeError);
+});
+
+test('demo page runs under a strict content security policy without inline handlers', () => {
+  const html = fs.readFileSync(new URL('../docs/index.html', import.meta.url), 'utf8');
+  assert.match(html, /http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file:;/);
+  assert.doesNotMatch(html, /\son[a-z]+="/);
+});
