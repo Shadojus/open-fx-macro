@@ -3,6 +3,8 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <!-- file: keeps the page usable when opened from disk; web pages can never load file: URLs. -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file:; style-src 'self' 'unsafe-inline' file:; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'">
   <title>Central-Bank FX Cross-Matrix & Sovereign Macro Terminal</title>
   <meta name="description" content="Dark-Instrument Central-Bank FX Cross-Matrix, 90-Day Sparkline Terminal & Sovereign Inflation Calculator. Zero external dependencies.">
   <link rel="stylesheet" href="./styles.css">
@@ -482,7 +484,7 @@
           </div>
         </div>
         <div style="text-align:right;">
-          <button class="btn btn-primary" onclick="document.getElementById('offline-modal').classList.add('hidden')">Dismiss</button>
+          <button class="btn btn-primary" type="button" id="offline-dismiss">Dismiss</button>
         </div>
       </div>
     </div>

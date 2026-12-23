@@ -13,6 +13,14 @@ Zero-dependency Official Central-Bank Reference FX Rates, audit-grade triangular
 - **Official Central-Bank Parsers & Allowlisted HTTPS Fetchers** — Built-in zero-dep parsers for ECB `eurofxref` daily/90d XML, Frankfurter JSON, Deutsche Bundesbank SDMX (JSON/XML), Swiss National Bank (SNB) CSV, and World Bank Open Indicators v2 JSON, guarded by a strict HTTPS host allowlist.
 - **Multi-Surface Delivery** — JavaScript/TypeScript library (`src/index.mjs`, `src/index.d.ts`), HTTP REST API with OpenAPI 3.1.0 + ETag `304` + IPv6 `/64` rate limiting (`src/server.mjs`), CLI (`src/cli.mjs`), MCP `2024-11-05` stdio server (`src/mcp.mjs`), SQLite builder (`tools/build-data.mjs`), Python package (`python/`), and Dark-Instrument Web Terminal (`docs/`).
 
+## Installation
+
+Install from this repository. The package is currently **not published** on npm or PyPI; packages with a similar name there do not come from this project.
+
+```bash
+git clone https://github.com/Shadojus/open-fx-macro.git
+```
+
 ## Quick Start
 
 ### Node.js ESM
@@ -69,6 +77,8 @@ PORT=3080 npm start
 | `GET /v1/currencies` | Supported currencies & central-bank provenance |
 | `GET /v1/sources` | Official data sources, licenses & HTTPS allowlist |
 
+The server binds to `127.0.0.1` by default. Behind a reverse proxy, pass `createServer({ trustProxy: 1 })` with the number of trusted proxies, so that rate limiting uses the address reported by the proxy and not one chosen by the client.
+
 ### MCP (`2024-11-05`) stdio Server
 
 ```bash
@@ -90,6 +100,10 @@ node tools/build-data.mjs --live
 ```bash
 PYTHONPATH=python/src python -m unittest discover -s python/tests -v
 ```
+
+## Security
+
+The MCP server is a local stdio process: it opens no network port, runs no shell commands and writes no files. Outbound requests happen only with `live` and only to the HTTPS hosts listed in `data/SOURCES.json`, including after redirects. To report a vulnerability, see [SECURITY.md](SECURITY.md).
 
 ## Official Data Sources & Attribution
 

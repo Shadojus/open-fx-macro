@@ -75,8 +75,15 @@ function resolveRateFromMapWithPegs(map, code, baseCurrency = 'EUR') {
   return null;
 }
 
+// Every finite JavaScript number fits; larger text input would make BigInt arithmetic block the process.
+const MAX_NUMERIC_LENGTH = 400;
+const MAX_NUMERIC_EXPONENT = 400;
+
 function parseDecimalToScaledBigInt(value) {
   const str = typeof value === 'number' ? value.toString() : String(value).trim();
+  if (str.length > MAX_NUMERIC_LENGTH) {
+    throw new RangeError(`Numeric value is too long (max ${MAX_NUMERIC_LENGTH} characters)`);
+  }
   if (!/^[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?$/.test(str)) {
     throw new TypeError(`Invalid numeric value: ${value}`);
   }
@@ -84,6 +91,9 @@ function parseDecimalToScaledBigInt(value) {
   const unsigned = str.replace(/^[+-]/, '');
   const [mantissa, expPart] = unsigned.split(/[eE]/);
   const exp = expPart ? parseInt(expPart, 10) : 0;
+  if (Math.abs(exp) > MAX_NUMERIC_EXPONENT) {
+    throw new RangeError(`Exponent out of range (max ${MAX_NUMERIC_EXPONENT})`);
+  }
   const dotIdx = mantissa.indexOf('.');
   let digits = dotIdx >= 0 ? mantissa.slice(0, dotIdx) + mantissa.slice(dotIdx + 1) : mantissa;
   const fracLen = dotIdx >= 0 ? mantissa.length - dotIdx - 1 : 0;
@@ -418,6 +428,9 @@ export function createFxEngine(dataset, sourcesManifest = { sources: [] }) {
       const num = amtR.intVal * toR.intVal * 10n ** BigInt(fromR.scale);
       const den = fromR.intVal * 10n ** BigInt(amtR.scale + toR.scale);
       converted = divideAndRoundRational(num, den, decimals, roundingMode);
+    }
+    if (!Number.isFinite(converted)) {
+      throw new RangeError('Converted amount is out of range');
     }
 
     return {
@@ -777,22 +790,55 @@ const defaultSources = JSON.parse(
 const defaultEngine = createFxEngine(defaultSeed, defaultSources);
 
 export const LIVE_CACHE_TTL_MS = 10 * 60 * 1000;
+export const LIVE_FAILURE_TTL_MS = 60 * 1000;
 let _liveEngineCache = {
   engine: null,
   timestamp: 0
 };
+let _liveInFlight = null;
+let _liveFailedAt = 0;
 
 export function clearLiveCache() {
   _liveEngineCache = { engine: null, timestamp: 0 };
+  _liveInFlight = null;
+  _liveFailedAt = 0;
 }
 
+let _fallbackEngine = null;
+function fallbackResult() {
+  _fallbackEngine ??= createFxEngine({ ...defaultSeed, _isLive: false, _fallback: true }, defaultSources);
+  return { engine: _fallbackEngine, isLive: false, fallback: true };
+}
+
+/**
+ * Live engine with a shared cache. Parallel callers share one upstream request,
+ * and a failed refresh is not repeated for LIVE_FAILURE_TTL_MS.
+ */
 export async function resolveLiveEngine(options = {}) {
+  if (typeof options.fetchImpl === 'function') return loadLiveEngine(options);
+
   const now = Date.now();
-  const useCustomFetch = typeof options.fetchImpl === 'function';
-  if (!useCustomFetch && _liveEngineCache.engine && now - _liveEngineCache.timestamp < LIVE_CACHE_TTL_MS) {
+  if (_liveEngineCache.engine && now - _liveEngineCache.timestamp < LIVE_CACHE_TTL_MS) {
     return { engine: _liveEngineCache.engine, isLive: true, fallback: false };
   }
+  if (now - _liveFailedAt < LIVE_FAILURE_TTL_MS) return fallbackResult();
 
+  if (!_liveInFlight) {
+    const run = loadLiveEngine(options).then((result) => {
+      if (_liveInFlight === run) {
+        _liveInFlight = null;
+        if (result.fallback) _liveFailedAt = Date.now();
+        else _liveEngineCache = { engine: result.engine, timestamp: Date.now() };
+      }
+      return result;
+    });
+    _liveInFlight = run;
+  }
+  return _liveInFlight;
+}
+
+async function loadLiveEngine(options) {
+  const useCustomFetch = typeof options.fetchImpl === 'function';
   try {
     let ecb;
     try {
@@ -859,18 +905,9 @@ export async function resolveLiveEngine(options = {}) {
       _fallback: false
     };
     const engine = createFxEngine(liveDataset, defaultSources);
-    if (!useCustomFetch) {
-      _liveEngineCache = { engine, timestamp: now };
-    }
     return { engine, isLive: true, fallback: false };
   } catch {
-    const fallbackDataset = {
-      ...defaultSeed,
-      _isLive: false,
-      _fallback: true
-    };
-    const engine = createFxEngine(fallbackDataset, defaultSources);
-    return { engine, isLive: false, fallback: true };
+    return fallbackResult();
   }
 }
 

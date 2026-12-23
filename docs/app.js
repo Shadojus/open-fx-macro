@@ -82,8 +82,15 @@
   }
 
   // --- Exact BigInt Rational Arithmetic ---
+  // Every finite JavaScript number fits; larger text input would make BigInt arithmetic block the process.
+  const MAX_NUMERIC_LENGTH = 400;
+  const MAX_NUMERIC_EXPONENT = 400;
+
   function parseDecimalToScaledBigInt(value) {
     const str = typeof value === 'number' ? value.toString() : String(value).trim();
+    if (str.length > MAX_NUMERIC_LENGTH) {
+      throw new RangeError(`Numeric value is too long (max ${MAX_NUMERIC_LENGTH} characters)`);
+    }
     if (!/^[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?$/.test(str)) {
       throw new TypeError(`Invalid numeric value: ${value}`);
     }
@@ -91,6 +98,9 @@
     const unsigned = str.replace(/^[+-]/, '');
     const [mantissa, expPart] = unsigned.split(/[eE]/);
     const exp = expPart ? parseInt(expPart, 10) : 0;
+    if (Math.abs(exp) > MAX_NUMERIC_EXPONENT) {
+      throw new RangeError(`Exponent out of range (max ${MAX_NUMERIC_EXPONENT})`);
+    }
     const dotIdx = mantissa.indexOf('.');
     let digits = dotIdx >= 0 ? mantissa.slice(0, dotIdx) + mantissa.slice(dotIdx + 1) : mantissa;
     const fracLen = dotIdx >= 0 ? mantissa.length - dotIdx - 1 : 0;
@@ -370,6 +380,9 @@
         const num = amtR.intVal * toR.intVal * (10n ** BigInt(fromR.scale));
         const den = fromR.intVal * (10n ** BigInt(amtR.scale + toR.scale));
         converted = divideAndRoundRational(num, den, decimals, roundingMode);
+      }
+      if (!Number.isFinite(converted)) {
+        throw new RangeError('Converted amount is out of range');
       }
 
       return {
@@ -1609,6 +1622,10 @@
       dropzone.classList.remove('dragover');
       const file = e.dataTransfer.files[0];
       if (file) readFile(file);
+    });
+
+    document.getElementById('offline-dismiss')?.addEventListener('click', () => {
+      document.getElementById('offline-modal')?.classList.add('hidden');
     });
 
     function readFile(file) {

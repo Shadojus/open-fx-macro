@@ -670,12 +670,60 @@ export function parseWorldBankIndicator(payload) {
   };
 }
 
+export const MAX_RESPONSE_BYTES = 16 * 1024 * 1024;
+export const MAX_REDIRECTS = 3;
+
+/** Read a response body as UTF-8 text and stop as soon as it exceeds the byte limit. */
+async function readBoundedText(response, maxBytes, host) {
+  const tooLarge = () => new Error(`Upstream response from ${host} exceeds ${maxBytes} bytes`);
+  const declared = Number(response.headers?.get?.('content-length'));
+  if (Number.isFinite(declared) && declared > maxBytes) {
+    await response.body?.cancel?.().catch(() => {});
+    throw tooLarge();
+  }
+  if (typeof response.body?.getReader !== 'function') {
+    const text = await response.text();
+    if (Buffer.byteLength(text, 'utf8') > maxBytes) throw tooLarge();
+    return text;
+  }
+  const reader = response.body.getReader();
+  const chunks = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > maxBytes) {
+      await reader.cancel().catch(() => {});
+      throw tooLarge();
+    }
+    chunks.push(value);
+  }
+  return new TextDecoder('utf-8').decode(Buffer.concat(chunks));
+}
+
+/** Follow redirects manually so that every hop is checked against the allowlist. */
+async function fetchAllowlisted(startUrl, fetchImpl, init) {
+  let check = isAllowedSourceUrl(startUrl);
+  for (let hop = 0; ; hop++) {
+    if (!check.allowed) throw new Error(`Blocked source URL: ${check.reason}`);
+    const response = await fetchImpl(check.url, { ...init, redirect: 'manual' });
+    const location =
+      response.status >= 300 && response.status < 400 ? response.headers?.get?.('location') : null;
+    if (!location) return { response, host: check.host };
+    await response.body?.cancel?.().catch(() => {});
+    if (hop >= MAX_REDIRECTS) throw new Error(`Too many redirects from ${check.host}`);
+    check = isAllowedSourceUrl(new URL(location, check.url).toString());
+  }
+}
+
 /**
  * Perform an allowlisted HTTPS GET request returning response text.
+ * Redirects stay inside the allowlist and the response size is limited.
  */
 export async function fetchAllowedText(
   url,
-  { fetchImpl = globalThis.fetch, timeoutMs = 15000, retries = 1 } = {}
+  { fetchImpl = globalThis.fetch, timeoutMs = 15000, retries = 1, maxBytes = MAX_RESPONSE_BYTES } = {}
 ) {
   const check = isAllowedSourceUrl(url);
   if (!check.allowed) {
@@ -688,7 +736,7 @@ export async function fetchAllowedText(
   let lastError;
   for (let attempt = 0; attempt <= retries; attempt++) {
     try {
-      const response = await fetchImpl(check.url, {
+      const { response, host } = await fetchAllowlisted(check.url, fetchImpl, {
         method: 'GET',
         headers: {
           'user-agent': 'open-fx-macro/2.0.0 (+https://github.com/shadojus/open-fx-macro)',
@@ -697,9 +745,9 @@ export async function fetchAllowedText(
         signal: typeof AbortSignal?.timeout === 'function' ? AbortSignal.timeout(timeoutMs) : undefined
       });
       if (!response.ok) {
-        throw new Error(`Upstream HTTP ${response.status} from ${check.host}`);
+        throw new Error(`Upstream HTTP ${response.status} from ${host}`);
       }
-      return await response.text();
+      return await readBoundedText(response, maxBytes, host);
     } catch (err) {
       lastError = err;
       const code = err?.code || err?.cause?.code || '';
