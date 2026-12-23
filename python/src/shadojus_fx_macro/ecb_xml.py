@@ -147,6 +147,8 @@ def parse_ecb_xml(xml_text: str) -> ParsedFxFeed:
     """Zero-dependency ECB eurofxref XML parser using stdlib xml.etree.ElementTree."""
     if not isinstance(xml_text, str) or "<Cube" not in xml_text:
         raise ValueError("Invalid ECB XML: missing <Cube> elements")
+    if "<!DOCTYPE" in xml_text.upper() or "<!ENTITY" in xml_text.upper():
+        raise ValueError("Invalid ECB XML: document type declarations are not accepted")
 
     try:
         root = ET.fromstring(xml_text)
@@ -186,8 +188,35 @@ def parse_ecb_xml(xml_text: str) -> ParsedFxFeed:
     return ParsedFxFeed(base_currency="EUR", source=source, dates=dates, rates=rates)
 
 
-def fetch_allowed_text(url: str, timeout: float = 15.0, retries: int = 1) -> str:
-    """Perform an allowlisted HTTPS GET request returning response text."""
+MAX_RESPONSE_BYTES = 16 * 1024 * 1024
+
+
+class _AllowlistedRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Follow redirects only while every hop stays inside the HTTPS allowlist."""
+
+    max_redirections = 3
+
+    def redirect_request(self, req: Any, fp: Any, code: int, msg: str, headers: Any, newurl: str) -> Any:
+        check = is_allowed_source_url(newurl)
+        if not check.allowed:
+            raise ValueError(f"Blocked source URL: {check.reason}")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def _open_allowlisted(req: urllib.request.Request, timeout: float) -> Any:
+    return urllib.request.build_opener(_AllowlistedRedirectHandler()).open(req, timeout=timeout)
+
+
+def fetch_allowed_text(
+    url: str,
+    timeout: float = 15.0,
+    retries: int = 1,
+    max_bytes: int = MAX_RESPONSE_BYTES,
+) -> str:
+    """Perform an allowlisted HTTPS GET request returning response text.
+
+    Redirects stay inside the allowlist and the response size is limited.
+    """
     check = is_allowed_source_url(url)
     if not check.allowed:
         raise ValueError(f"Blocked source URL: {check.reason}")
@@ -202,10 +231,12 @@ def fetch_allowed_text(url: str, timeout: float = 15.0, retries: int = 1) -> str
                     "Accept": "application/json, application/xml, text/xml, */*",
                 },
             )
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
+            with _open_allowlisted(req, timeout) as resp:
                 if resp.status != 200:
                     raise RuntimeError(f"Upstream HTTP {resp.status} from {check.host}")
-                content = resp.read()
+                content = resp.read(max_bytes + 1)
+                if len(content) > max_bytes:
+                    raise ValueError(f"Upstream response from {check.host} exceeds {max_bytes} bytes")
                 return content.decode("utf-8")
         except Exception as err:
             last_err = err

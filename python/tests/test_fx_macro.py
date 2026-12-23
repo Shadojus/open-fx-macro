@@ -2,13 +2,16 @@ from __future__ import annotations
 
 import sys
 import unittest
+import urllib.request
 from decimal import Decimal
 from pathlib import Path
+from unittest import mock
 
 _SRC = str(Path(__file__).resolve().parents[1] / "src")
 if _SRC not in sys.path:
     sys.path.insert(0, _SRC)
 
+from shadojus_fx_macro import ecb_xml
 from shadojus_fx_macro import (
     ALLOWLISTED_HOSTS,
     OFFICIAL_URLS,
@@ -168,6 +171,29 @@ class TestSsrfAllowlistRejection(unittest.TestCase):
         with self.assertRaises(ValueError) as ctx:
             fetch_allowed_text("http://www.ecb.europa.eu/rates.xml")
         self.assertIn("Blocked source URL", str(ctx.exception))
+
+    def test_redirects_stay_inside_allowlist(self) -> None:
+        handler = ecb_xml._AllowlistedRedirectHandler()
+        req = urllib.request.Request(OFFICIAL_URLS["ecb_daily"])
+        for target in ("http://127.0.0.1/", "https://example.org/x", "http://www.ecb.europa.eu/x"):
+            with self.assertRaises(ValueError) as ctx:
+                handler.redirect_request(req, None, 302, "Found", {}, target)
+            self.assertIn("Blocked source URL", str(ctx.exception))
+        followed = handler.redirect_request(req, None, 302, "Found", {}, "https://www.ecb.europa.eu/moved.xml")
+        self.assertEqual(followed.full_url, "https://www.ecb.europa.eu/moved.xml")
+
+    def test_response_size_is_limited(self) -> None:
+        resp = mock.MagicMock(status=200)
+        resp.__enter__.return_value = resp
+        resp.read.side_effect = lambda n: b"x" * n
+        with mock.patch.object(ecb_xml, "_open_allowlisted", return_value=resp):
+            with self.assertRaises(ValueError) as ctx:
+                fetch_allowed_text(OFFICIAL_URLS["ecb_daily"], max_bytes=10)
+        self.assertIn("exceeds 10 bytes", str(ctx.exception))
+
+    def test_xml_with_document_type_is_rejected(self) -> None:
+        with self.assertRaises(ValueError):
+            parse_ecb_xml('<!DOCTYPE x [<!ENTITY a "b">]><x><Cube time="2026-03-31">&a;</Cube></x>')
 
 
 class TestTriangularCrossRates(unittest.TestCase):

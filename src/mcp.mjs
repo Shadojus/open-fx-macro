@@ -19,6 +19,8 @@ import {
   getDatasetMeta
 } from './index.mjs';
 
+const PACKAGE_VERSION = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
+
 export const MCP_PROTOCOL_VERSION = '2024-11-05';
 
 export const MCP_TOOLS = [
@@ -194,7 +196,7 @@ export function handleMcpRequest(msg) {
           result: {
             protocolVersion: MCP_PROTOCOL_VERSION,
             capabilities: { tools: {}, resources: {} },
-            serverInfo: { name: '@shadojus/open-fx-macro', version: '1.0.0' }
+            serverInfo: { name: '@shadojus/open-fx-macro', version: PACKAGE_VERSION }
           }
         };
       case 'ping':

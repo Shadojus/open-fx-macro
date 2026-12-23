@@ -29,7 +29,7 @@ import {
   fetchWorldBankIndicator,
   clearLiveCache
 } from '../src/index.mjs';
-import { createServer, normalizeClientIp, RateLimiter } from '../src/server.mjs';
+import { createServer, clientIpFrom, normalizeClientIp, RateLimiter } from '../src/server.mjs';
 import { runCli } from '../src/cli.mjs';
 import { handleMcpRequest, MCP_PROTOCOL_VERSION } from '../src/mcp.mjs';
 import { buildDatabase } from '../tools/build-data.mjs';
@@ -455,4 +455,78 @@ test('security hygiene: zero files in repository contain local workstation path 
   }
 
   walk(ROOT);
+});
+
+test('source fetcher keeps redirects inside the allowlist and limits the response size', async () => {
+  const start = 'https://www.ecb.europa.eu/stats/eurofxref/eurofxref-daily.xml';
+  const redirectTo = (location) => new Response(null, { status: 302, headers: { location } });
+  const visited = [];
+  for (const target of ['http://127.0.0.1:8080/', 'https://example.org/x', 'http://www.ecb.europa.eu/x']) {
+    await assert.rejects(
+      fetchAllowedText(start, { fetchImpl: async (u) => (visited.push(u), redirectTo(target)) }),
+      /Blocked source URL/
+    );
+  }
+  assert.ok(visited.every((u) => u === start), 'a blocked target is never requested');
+
+  const followed = await fetchAllowedText(start, {
+    fetchImpl: async (u) => (u === start ? redirectTo('/moved.xml') : new Response('ok'))
+  });
+  assert.equal(followed, 'ok');
+  await assert.rejects(fetchAllowedText(start, { fetchImpl: async () => redirectTo(start) }), /Too many redirects/);
+  await assert.rejects(
+    fetchAllowedText(start, { maxBytes: 10, fetchImpl: async () => new Response('x'.repeat(11)) }),
+    /exceeds 10 bytes/
+  );
+});
+
+test('rate limiter memory stays bounded and forwarded addresses cannot be chosen by the client', () => {
+  const rl = new RateLimiter({ maxRequests: 2, windowMs: 1000, maxBuckets: 50 });
+  for (let i = 0; i < 500; i++) rl.check(`10.0.${i >> 8}.${i & 255}`, 1000);
+  assert.ok(rl.buckets.size <= 50);
+  rl.check('10.9.9.9', 5000);
+  assert.equal(rl.buckets.size, 1, 'expired windows are removed first');
+
+  const req = { headers: { 'x-forwarded-for': '1.1.1.1, 203.0.113.7' }, socket: { remoteAddress: '127.0.0.1' } };
+  assert.equal(clientIpFrom(req, false), '127.0.0.1');
+  assert.equal(clientIpFrom(req, true), '203.0.113.7');
+  assert.equal(clientIpFrom(req, 2), '1.1.1.1');
+});
+
+test('HTTP server answers malformed paths with 400 and reports the package version everywhere', async () => {
+  const { version } = JSON.parse(fs.readFileSync(join(ROOT, 'package.json'), 'utf8'));
+  const server = createServer();
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  try {
+    const base = `http://127.0.0.1:${server.address().port}`;
+    assert.equal((await fetch(`${base}/v1/macro/%E0%A4%A`)).status, 400);
+    assert.equal((await (await fetch(`${base}/openapi.json`)).json()).info.version, version);
+  } finally {
+    server.closeAllConnections();
+    await new Promise((r) => server.close(r));
+  }
+  const init = await handleMcpRequest({ jsonrpc: '2.0', id: 1, method: 'initialize' });
+  assert.equal(init.result.serverInfo.version, version);
+});
+
+test('parallel live requests share one upstream fetch and failures are not repeated at once', async () => {
+  const realFetch = globalThis.fetch;
+  let calls = 0;
+  globalThis.fetch = async () => {
+    calls++;
+    await new Promise((r) => setTimeout(r, 5));
+    throw new Error('Upstream offline');
+  };
+  try {
+    clearLiveCache();
+    const results = await Promise.all(Array.from({ length: 20 }, () => resolveRate('EUR', 'USD', { live: true })));
+    assert.ok(results.every((r) => r.fallback === true));
+    const after = calls;
+    assert.ok(after <= 4, `expected one shared attempt, got ${after} fetches`);
+    await resolveRate('EUR', 'USD', { live: true });
+    assert.equal(calls, after);
+  } finally {
+    globalThis.fetch = realFetch;
+    clearLiveCache();
+  }
 });

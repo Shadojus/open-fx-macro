@@ -174,7 +174,7 @@ export function parseUsTreasuryJson(payload: string | Record<string, unknown>, o
 export function parseBundesbankSdmx(payload: string | Record<string, unknown>, currencyHint?: string | null): ParsedFxFeed;
 export function parseSnbRates(csvText: string): ParsedFxFeed;
 export function parseWorldBankIndicator(payload: string | unknown[]): ParsedWorldBankIndicator;
-export function fetchAllowedText(url: string, options?: { fetchImpl?: typeof fetch; timeoutMs?: number; retries?: number }): Promise<string>;
+export function fetchAllowedText(url: string, options?: { fetchImpl?: typeof fetch; timeoutMs?: number; retries?: number; maxBytes?: number }): Promise<string>;
 export function fetchEcbDaily(options?: { fetchImpl?: typeof fetch; timeoutMs?: number }): Promise<ParsedFxFeed>;
 export function fetchEcbHist90d(options?: { fetchImpl?: typeof fetch; timeoutMs?: number }): Promise<ParsedFxFeed>;
 export function fetchOpenErLatest(options?: { fetchImpl?: typeof fetch; timeoutMs?: number }): Promise<ParsedFxFeed>;

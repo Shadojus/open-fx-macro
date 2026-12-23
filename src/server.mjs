@@ -21,6 +21,8 @@ import {
   getDatasetMeta
 } from './index.mjs';
 
+const PACKAGE_VERSION = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
+
 /**
  * Normalize client IP address, grouping IPv6 addresses by their /64 prefix.
  */
@@ -60,8 +62,9 @@ export function normalizeClientIp(rawIp) {
 }
 
 export class RateLimiter {
-  constructor({ maxRequests = 120, windowMs = 60_000 } = {}) {
+  constructor({ maxRequests = 120, windowMs = 60_000, maxBuckets = 10_000 } = {}) {
     this.maxRequests = maxRequests;
+    this.maxBuckets = Math.max(1, maxBuckets);
     this.windowMs = windowMs;
     this.buckets = new Map();
   }
@@ -70,20 +73,15 @@ export class RateLimiter {
     const key = normalizeClientIp(rawIp);
     let bucket = this.buckets.get(key);
     if (!bucket || now >= bucket.resetAt) {
+      if (!bucket && this.buckets.size >= this.maxBuckets) this.makeRoom(now);
       bucket = { count: 0, resetAt: now + this.windowMs };
+      this.buckets.delete(key); // re-insert so that the map stays ordered by window start
       this.buckets.set(key, bucket);
     }
     bucket.count += 1;
     const remaining = Math.max(0, this.maxRequests - bucket.count);
     const allowed = bucket.count <= this.maxRequests;
     const retryAfterSec = Math.max(1, Math.ceil((bucket.resetAt - now) / 1000));
-
-    // Opportunistic cleanup to bound memory
-    if (this.buckets.size > 10_000) {
-      for (const [k, b] of this.buckets) {
-        if (now >= b.resetAt) this.buckets.delete(k);
-      }
-    }
 
     return {
       key,
@@ -94,6 +92,27 @@ export class RateLimiter {
       retryAfterSec
     };
   }
+
+  /** Keep the map bounded: windows are stored oldest first, so expired ones sit at the front. */
+  makeRoom(now) {
+    for (const [k, b] of this.buckets) {
+      if (now < b.resetAt && this.buckets.size < this.maxBuckets) break;
+      this.buckets.delete(k);
+    }
+  }
+}
+
+/**
+ * Client address behind `hops` trusted reverse proxies: each proxy appends the address it saw,
+ * so only the entry written by the outermost trusted proxy is reliable, never the leftmost one.
+ */
+export function clientIpFrom(req, trustProxy) {
+  const direct = req.socket?.remoteAddress || 'unknown';
+  const hops = trustProxy === true ? 1 : Number(trustProxy) || 0;
+  const header = req.headers['x-forwarded-for'];
+  if (hops < 1 || typeof header !== 'string') return direct;
+  const chain = header.split(',').map((p) => p.trim()).filter(Boolean);
+  return chain[Math.max(0, chain.length - hops)] || direct;
 }
 
 export function buildOpenApiSpec() {
@@ -102,7 +121,7 @@ export function buildOpenApiSpec() {
     openapi: '3.1.0',
     info: {
       title: 'open-fx-macro API',
-      version: '1.0.0',
+      version: PACKAGE_VERSION,
       description:
         'Zero-dependency official central-bank reference FX rates, triangular converter with weekend/holiday backward resolution, and sovereign macro indicators (ECB, Bundesbank, SNB, World Bank CC BY 4.0).',
       license: { name: 'MIT', url: 'https://opensource.org/licenses/MIT' }
@@ -286,7 +305,7 @@ export function createServer({
   const limiter = new RateLimiter({ maxRequests, windowMs });
   const openApiSpec = buildOpenApiSpec();
 
-  return http.createServer(async (req, res) => {
+  const server = http.createServer({ headersTimeout: 10_000, requestTimeout: 15_000 }, async (req, res) => {
     if (req.method === 'OPTIONS') {
       res.writeHead(204, {
         'access-control-allow-origin': '*',
@@ -297,14 +316,7 @@ export function createServer({
       return;
     }
 
-    const rawIp =
-      (trustProxy && typeof req.headers['x-forwarded-for'] === 'string'
-        ? req.headers['x-forwarded-for'].split(',')[0].trim()
-        : null) ||
-      req.socket?.remoteAddress ||
-      'unknown';
-
-    const rl = limiter.check(rawIp);
+    const rl = limiter.check(clientIpFrom(req, trustProxy));
     const rlHeaders = {
       'x-ratelimit-limit': String(rl.limit),
       'x-ratelimit-remaining': String(rl.remaining),
@@ -452,10 +464,17 @@ export function createServer({
 
       sendJson(req, res, 404, { error: `Not Found: ${pathname}` }, rlHeaders);
     } catch (err) {
-      const status = err instanceof RangeError || err instanceof TypeError ? 400 : 500;
-      sendJson(req, res, status, { error: err.message }, rlHeaders);
+      if (err instanceof RangeError || err instanceof TypeError || err instanceof URIError) {
+        sendJson(req, res, 400, { error: err.message }, rlHeaders);
+        return;
+      }
+      console.error('open-fx-macro request failed:', err);
+      sendJson(req, res, 500, { error: 'Internal Server Error' }, { ...rlHeaders, 'cache-control': 'no-store' });
     }
   });
+  server.maxConnections = 512;
+  server.keepAliveTimeout = 5_000;
+  return server;
 }
 
 function isMainModule(metaUrl) {
