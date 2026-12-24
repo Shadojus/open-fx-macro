@@ -19,13 +19,14 @@ import {
 } from './index.mjs';
 import { createServer } from './server.mjs';
 
+const PACKAGE_VERSION = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
+
 const BOOLEAN_FLAGS = new Set([
   'json',
   'live',
   'help',
   'mcp',
   'serve',
-  'memory',
   'version'
 ]);
 
@@ -65,7 +66,7 @@ function parseArgs(argv) {
   return { positional, flags };
 }
 
-const HELP_TEXT = `open-fx-macro — Official Central-Bank Reference FX & Sovereign Macro CLI
+const HELP_TEXT = `open-fx-macro — Reference FX rates (ECB, U.S. Treasury) & World Bank macro CLI
 
 Usage:
   open-fx-macro rates [--base EUR] [--date YYYY-MM-DD] [--symbols USD,GBP] [--live] [--json]
@@ -78,7 +79,9 @@ Usage:
   open-fx-macro countries [--json]
   open-fx-macro sources [--json]
   open-fx-macro meta [--json]
-  open-fx-macro serve [--port 8787]
+  open-fx-macro serve [--port 3080] [--host 127.0.0.1]
+  open-fx-macro --mcp        MCP stdio server
+  open-fx-macro --version
 `;
 
 function formatCliOutput(cmd, data, asJson) {
@@ -116,12 +119,16 @@ export function runCli(argv = process.argv.slice(2)) {
   const asJson = Boolean(flags.json);
   const live = Boolean(flags.live);
 
+  if (flags.version) {
+    return { exitCode: 0, output: PACKAGE_VERSION };
+  }
+
   if (cmd === 'help' || cmd === '-h' || flags.help) {
     return { exitCode: 0, output: HELP_TEXT };
   }
 
   if (cmd === 'serve') {
-    const port = flags.port !== undefined ? Number(flags.port) : Number(process.env.PORT || 8787);
+    const port = flags.port !== undefined ? Number(flags.port) : Number(process.env.PORT || 3080);
     const host = flags.host || process.env.HOST || '127.0.0.1';
     const server = createServer();
     server.listen(port, host, () => {
@@ -227,23 +234,8 @@ function isMainModule(metaUrl) {
 
 if (isMainModule(import.meta.url)) {
   if (process.argv.includes('--mcp')) {
-    await import('./mcp.mjs').then(({ handleMcpRequest }) => {
-      import('node:readline').then(({ default: readline }) => {
-        const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
-        rl.on('line', async (line) => {
-          const trimmed = line.trim();
-          if (!trimmed) return;
-          try {
-            const response = await handleMcpRequest(JSON.parse(trimmed));
-            if (response !== null) process.stdout.write(JSON.stringify(response) + '\n');
-          } catch {
-            process.stdout.write(
-              JSON.stringify({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } }) + '\n'
-            );
-          }
-        });
-      });
-    });
+    const { startMcpStdio } = await import('./mcp.mjs');
+    startMcpStdio();
   } else {
     try {
       const res = await runCli(process.argv.slice(2));

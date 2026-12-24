@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "shadojus-fx-macro"
-version = "2.0.0"
-description = "Zero-dependency Python engine for global FX rates (167 ISO-4217 currencies: ECB, Open ER, U.S. Treasury), EUR triangulation, and World Bank CPI macro data (241 economies, 1995-2025)"
+version = "3.0.0"
+description = "Zero-dependency Python engine for reference FX rates (164 currencies: ECB daily, U.S. Treasury quarterly), exact conversion through EUR, and World Bank CPI and macro data (193 countries, 1995-2025)"
 readme = "README.md"
 requires-python = ">=3.9"
 license = { text = "MIT" }

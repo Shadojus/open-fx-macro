@@ -24,10 +24,8 @@ jobs:
 
       - name: Prepare site directory
         run: |
-          mkdir -p _site/data
+          mkdir -p _site
           cp -R docs/* _site/
-          cp data/seed.json _site/data/
-          cp data/SOURCES.json _site/data/
 
       - name: Setup Pages
         uses: actions/configure-pages@983d7736d9b0ae728b81ab479565c72886d7745b # v5

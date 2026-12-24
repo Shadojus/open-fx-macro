@@ -3,7 +3,7 @@ from __future__ import annotations
 """Command-Line Interface (CLI) for shadojus-fx-macro.
 
 Console script: open-fx-macro
-Supports offline bundled seed data and optional --live ECB HTTPS refresh.
+Works offline on the bundled data; --live refreshes the ECB rates over HTTPS.
 """
 
 import json
@@ -11,9 +11,10 @@ import sys
 from decimal import Decimal
 from typing import Any, Sequence
 
+from shadojus_fx_macro import __version__
 from shadojus_fx_macro.converter import (
     convert,
-    get_default_engine,
+    get_dataset_meta,
     get_rates,
     inflation_adjust,
     list_countries,
@@ -26,7 +27,7 @@ from shadojus_fx_macro.converter import (
 
 BOOLEAN_FLAGS = {"json", "live", "help", "version"}
 
-HELP_TEXT = """open-fx-macro — Official Central-Bank Reference FX & Sovereign Macro CLI (Python)
+HELP_TEXT = """open-fx-macro — Reference FX rates (ECB, U.S. Treasury) & World Bank macro CLI (Python)
 
 Usage:
   open-fx-macro rates [--base EUR] [--date YYYY-MM-DD] [--symbols USD,GBP] [--live] [--json]
@@ -39,6 +40,7 @@ Usage:
   open-fx-macro countries [--json]
   open-fx-macro sources [--json]
   open-fx-macro meta [--json]
+  open-fx-macro --version
 """
 
 
@@ -85,7 +87,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     positional, flags = parse_args(raw_argv)
 
     if flags.get("version"):
-        print("1.0.0")
+        print(__version__)
         return 0
 
     cmd = (positional[0] if positional else "help").lower()
@@ -170,20 +172,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         elif cmd == "sources":
             data = load_sources_manifest()
         elif cmd == "meta":
-            eng = get_default_engine()
-            ds = eng.dataset
-            data = {
-                "schemaVersion": ds.get("schemaVersion", "1.0.0"),
-                "generatedAt": ds.get("generatedAt"),
-                "baseCurrency": eng.base_currency,
-                "source": ds.get("source"),
-                "macroSource": ds.get("macroSource"),
-                "earliestDate": eng.earliest_date,
-                "latestDate": eng.latest_date,
-                "businessDays": len(eng.sorted_dates),
-                "currencyCount": len(eng.currency_map),
-                "countryCount": len(eng.macro_by_iso2),
-            }
+            data = get_dataset_meta()
         else:
             print(f"Unknown command: {cmd}\n\n{HELP_TEXT.strip()}", file=sys.stderr)
             return 1

@@ -9,7 +9,6 @@ from typing import Any
 
 ALLOWLISTED_HOSTS: frozenset[str] = frozenset({
     "www.ecb.europa.eu",
-    "open.er-api.com",
     "api.fiscaldata.treasury.gov",
     "api.frankfurter.app",
     "api.frankfurter.dev",
@@ -23,10 +22,8 @@ OFFICIAL_URLS: dict[str, str] = {
     "ecb_daily": "https://www.ecb.europa.eu/stats/eurofxref/eurofxref-daily.xml",
     "ecbHist90d": "https://www.ecb.europa.eu/stats/eurofxref/eurofxref-hist-90d.xml",
     "ecb_hist_90d": "https://www.ecb.europa.eu/stats/eurofxref/eurofxref-hist-90d.xml",
-    "openErEur": "https://open.er-api.com/v6/latest/EUR",
-    "open_er_eur": "https://open.er-api.com/v6/latest/EUR",
-    "usTreasuryRates": "https://api.fiscaldata.treasury.gov/services/api/fiscal_service/v1/accounting/od/rates_of_exchange?page[size]=300&sort=-record_date",
-    "us_treasury_rates": "https://api.fiscaldata.treasury.gov/services/api/fiscal_service/v1/accounting/od/rates_of_exchange?page[size]=300&sort=-record_date",
+    "usTreasuryRates": "https://api.fiscaldata.treasury.gov/services/api/fiscal_service/v1/accounting/od/rates_of_exchange?page[size]=400&sort=-record_date",
+    "us_treasury_rates": "https://api.fiscaldata.treasury.gov/services/api/fiscal_service/v1/accounting/od/rates_of_exchange?page[size]=400&sort=-record_date",
     "frankfurterLatest": "https://api.frankfurter.dev/v1/latest",
     "frankfurter_latest": "https://api.frankfurter.dev/v1/latest",
     "bundesbankBbex3": "https://api.statistiken.bundesbank.de/rest/data/BBEX3",
@@ -184,8 +181,7 @@ def parse_ecb_xml(xml_text: str) -> ParsedFxFeed:
     if not dates:
         raise ValueError("Invalid ECB XML: no dated currency rate cubes found")
 
-    source = "ecb-eurofxref-hist-90d" if len(dates) > 1 else "ecb-eurofxref-daily"
-    return ParsedFxFeed(base_currency="EUR", source=source, dates=dates, rates=rates)
+    return ParsedFxFeed(base_currency="EUR", source="ecb-eurofxref", dates=dates, rates=rates)
 
 
 MAX_RESPONSE_BYTES = 16 * 1024 * 1024
@@ -227,7 +223,7 @@ def fetch_allowed_text(
             req = urllib.request.Request(
                 check.url,  # type: ignore[arg-type]
                 headers={
-                    "User-Agent": "open-fx-macro/2.0.0 (+https://github.com/shadojus/open-fx-macro)",
+                    "User-Agent": "open-fx-macro/3.0.0 (+https://github.com/Shadojus/open-fx-macro)",
                     "Accept": "application/json, application/xml, text/xml, */*",
                 },
             )

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Zero-dependency Model Context Protocol (MCP 2024-11-05) stdio JSON-RPC 2.0 server
+ * Zero-dependency Model Context Protocol (MCP) stdio JSON-RPC 2.0 server
  * for @shadojus/open-fx-macro.
  */
 
@@ -15,6 +15,7 @@ import {
   macroSnapshot,
   inflationAdjust,
   listCurrencies,
+  listCountries,
   listSources,
   getDatasetMeta
 } from './index.mjs';
@@ -22,19 +23,21 @@ import {
 const PACKAGE_VERSION = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
 
 export const MCP_PROTOCOL_VERSION = '2024-11-05';
+/** Revisions whose tool and resource messages this server speaks; the client's choice is echoed. */
+export const MCP_SUPPORTED_VERSIONS = Object.freeze(['2024-11-05', '2025-03-26', '2025-06-18']);
 
 export const MCP_TOOLS = [
   {
     name: 'resolve_fx_rate',
     description:
-      'Resolve an official central-bank FX rate with triangular EUR routing and automatic weekend/holiday backward resolution.',
+      'Resolve a reference FX rate through EUR. ECB currencies: daily, weekends and holidays resolve back to the last business day. Other currencies: U.S. Treasury quarter-end rate.',
     inputSchema: {
       type: 'object',
       properties: {
         from: { type: 'string', description: '3-letter ISO source currency code (e.g. USD)' },
         to: { type: 'string', description: '3-letter ISO target currency code (e.g. JPY)' },
         date: { type: 'string', description: 'Optional ISO date YYYY-MM-DD (defaults to latest business day)' },
-        live: { type: 'boolean', description: 'Optional live ECB feed fetch with 10-min cache and offline fallback' }
+        live: { type: 'boolean', description: 'Optional: refresh from the ECB and U.S. Treasury feeds (10-minute cache, bundled data on failure)' }
       },
       required: ['from', 'to']
     }
@@ -56,21 +59,22 @@ export const MCP_TOOLS = [
           enum: ['half-even', 'half-up', 'floor', 'ceil'],
           description: 'Rounding mode (default half-even)'
         },
-        live: { type: 'boolean', description: 'Optional live ECB feed fetch with 10-min cache and offline fallback' }
+        live: { type: 'boolean', description: 'Optional: refresh from the ECB and U.S. Treasury feeds (10-minute cache, bundled data on failure)' }
       },
       required: ['amount', 'from', 'to']
     }
   },
   {
     name: 'get_fx_rates',
-    description: 'Get official FX reference rates table for a base currency and date.',
+    description:
+      'Reference rates table for a base currency. With a date: ECB currencies of that day. Without: all currencies, quarterly ones dated in rateDates.',
     inputSchema: {
       type: 'object',
       properties: {
         base: { type: 'string', description: 'Base currency code (default EUR)' },
         date: { type: 'string', description: 'Optional ISO date YYYY-MM-DD' },
         symbols: { type: 'string', description: 'Optional comma-separated currency codes' },
-        live: { type: 'boolean', description: 'Optional live ECB feed fetch with 10-min cache and offline fallback' }
+        live: { type: 'boolean', description: 'Optional: refresh from the ECB and U.S. Treasury feeds (10-minute cache, bundled data on failure)' }
       }
     }
   },
@@ -84,7 +88,7 @@ export const MCP_TOOLS = [
         to: { type: 'string', description: 'Target currency code' },
         startDate: { type: 'string', description: 'Optional start date YYYY-MM-DD' },
         endDate: { type: 'string', description: 'Optional end date YYYY-MM-DD' },
-        live: { type: 'boolean', description: 'Optional live ECB feed fetch with 10-min cache and offline fallback' }
+        live: { type: 'boolean', description: 'Optional: refresh from the ECB and U.S. Treasury feeds (10-minute cache, bundled data on failure)' }
       },
       required: ['from', 'to']
     }
@@ -117,12 +121,17 @@ export const MCP_TOOLS = [
   },
   {
     name: 'list_currencies',
-    description: 'List all supported currencies and their central-bank provenance.',
+    description: 'List all supported currencies with their source and peg.',
+    inputSchema: { type: 'object', properties: {} }
+  },
+  {
+    name: 'list_countries',
+    description: 'List all countries and World Bank aggregates with GDP, population and latest CPI inflation.',
     inputSchema: { type: 'object', properties: {} }
   },
   {
     name: 'list_sources',
-    description: 'List official central-bank and World Bank data sources and licenses.',
+    description: 'List the data sources (ECB, U.S. Treasury, World Bank) and their licenses.',
     inputSchema: { type: 'object', properties: {} }
   }
 ];
@@ -164,6 +173,8 @@ function executeTool(name, args = {}) {
       });
     case 'list_currencies':
       return listCurrencies();
+    case 'list_countries':
+      return listCountries();
     case 'list_sources':
       return listSources();
     default:
@@ -182,8 +193,8 @@ export function handleMcpRequest(msg) {
 
   const { id, method, params } = msg;
 
-  // Notifications have no id and require no response
-  if (id === undefined && typeof method === 'string' && method.startsWith('notifications/')) {
+  // A message without an id is a notification and never gets a response
+  if (id === undefined) {
     return null;
   }
 
@@ -194,7 +205,9 @@ export function handleMcpRequest(msg) {
           jsonrpc: '2.0',
           id,
           result: {
-            protocolVersion: MCP_PROTOCOL_VERSION,
+            protocolVersion: MCP_SUPPORTED_VERSIONS.includes(params?.protocolVersion)
+              ? params.protocolVersion
+              : MCP_PROTOCOL_VERSION,
             capabilities: { tools: {}, resources: {} },
             serverInfo: { name: '@shadojus/open-fx-macro', version: PACKAGE_VERSION }
           }
@@ -299,27 +312,25 @@ function isMainModule(metaUrl) {
   }
 }
 
-if (isMainModule(import.meta.url)) {
-  const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+/** Serve newline-delimited JSON-RPC on stdin/stdout. */
+export function startMcpStdio({ input = process.stdin, output = process.stdout } = {}) {
+  const rl = readline.createInterface({ input, crlfDelay: Infinity });
   rl.on('line', async (line) => {
     const trimmed = line.trim();
     if (!trimmed) return;
-    let parsed;
+    let response;
     try {
-      parsed = JSON.parse(trimmed);
+      response = await handleMcpRequest(JSON.parse(trimmed));
     } catch {
-      process.stdout.write(
-        JSON.stringify({
-          jsonrpc: '2.0',
-          id: null,
-          error: { code: -32700, message: 'Parse error' }
-        }) + '\n'
-      );
-      return;
+      response = { jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } };
     }
-    const response = await handleMcpRequest(parsed);
     if (response !== null) {
-      process.stdout.write(JSON.stringify(response) + '\n');
+      output.write(JSON.stringify(response) + '\n');
     }
   });
+  return rl;
+}
+
+if (isMainModule(import.meta.url)) {
+  startMcpStdio();
 }

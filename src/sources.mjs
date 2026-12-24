@@ -3,10 +3,11 @@
  * Zero external dependencies.
  */
 
+import { multiplyDecimals } from './engine.mjs';
+
 export const ALLOWLISTED_HOSTS = Object.freeze(
   new Set([
     'www.ecb.europa.eu',
-    'open.er-api.com',
     'api.fiscaldata.treasury.gov',
     'api.frankfurter.app',
     'api.frankfurter.dev',
@@ -19,9 +20,9 @@ export const ALLOWLISTED_HOSTS = Object.freeze(
 export const OFFICIAL_URLS = Object.freeze({
   ecbDaily: 'https://www.ecb.europa.eu/stats/eurofxref/eurofxref-daily.xml',
   ecbHist90d: 'https://www.ecb.europa.eu/stats/eurofxref/eurofxref-hist-90d.xml',
-  openErEur: 'https://open.er-api.com/v6/latest/EUR',
+  ecbHist: 'https://www.ecb.europa.eu/stats/eurofxref/eurofxref-hist.xml',
   usTreasuryRates:
-    'https://api.fiscaldata.treasury.gov/services/api/fiscal_service/v1/accounting/od/rates_of_exchange?page[size]=300&sort=-record_date',
+    'https://api.fiscaldata.treasury.gov/services/api/fiscal_service/v1/accounting/od/rates_of_exchange?page[size]=400&sort=-record_date',
   frankfurterLatest: 'https://api.frankfurter.dev/v1/latest',
   bundesbankBbex3: 'https://api.statistiken.bundesbank.de/rest/data/BBEX3',
   snbDevkum: 'https://data.snb.ch/api/cube/devkum/data/csv/en',
@@ -226,6 +227,11 @@ export const TREASURY_DESC_TO_ISO = Object.freeze({
   'Zimbabwe-Rtgs': 'ZWL'
 });
 
+/** True for the last day of March, June, September or December. */
+export function isQuarterEnd(isoDate) {
+  return /^\d{4}-(03-31|06-30|09-30|12-31)$/.test(isoDate);
+}
+
 function stepBackIso(isoDate, days) {
   const d = new Date(`${isoDate}T00:00:00Z`);
   d.setUTCDate(d.getUTCDate() - days);
@@ -261,7 +267,7 @@ export function isAllowedSourceUrl(rawUrl) {
 
 /**
  * Zero-dependency ECB eurofxref XML parser.
- * Supports both eurofxref-daily.xml and eurofxref-hist-90d.xml.
+ * Supports eurofxref-daily.xml, eurofxref-hist-90d.xml and eurofxref-hist.xml.
  */
 export function parseEcbXml(xmlText) {
   if (typeof xmlText !== 'string' || !xmlText.includes('<Cube')) {
@@ -311,7 +317,7 @@ export function parseEcbXml(xmlText) {
 
   return {
     baseCurrency: 'EUR',
-    source: dates.length > 1 ? 'ecb-eurofxref-hist-90d' : 'ecb-eurofxref-daily',
+    source: 'ecb-eurofxref',
     dates,
     rates
   };
@@ -367,38 +373,12 @@ export function parseFrankfurterJson(payload) {
 }
 
 /**
- * Parse Open Exchange Rates API JSON (https://open.er-api.com/v6/latest/EUR).
- */
-export function parseOpenErJson(payload) {
-  const data = typeof payload === 'string' ? JSON.parse(payload) : payload;
-  if (!data || typeof data !== 'object' || !data.rates || typeof data.rates !== 'object') {
-    throw new Error('Invalid Open Exchange Rates JSON payload');
-  }
-  const baseCurrency = String(data.base_code || data.base || 'EUR').toUpperCase();
-  const dayRates = {};
-  for (const [ccy, val] of Object.entries(data.rates)) {
-    const code = String(ccy || '').trim().toUpperCase();
-    const num = Number(val);
-    if (/^[A-Z]{3}$/.test(code) && Number.isFinite(num) && num > 0) {
-      dayRates[code] = num;
-    }
-  }
-  if (Object.keys(dayRates).length === 0) {
-    throw new Error('Open Exchange Rates JSON contains no valid rates');
-  }
-  const date = data.time_last_update_unix
-    ? new Date(Number(data.time_last_update_unix) * 1000).toISOString().slice(0, 10)
-    : new Date().toISOString().slice(0, 10);
-  return {
-    baseCurrency,
-    source: 'open.er-api.com',
-    dates: [date],
-    rates: { [date]: dayRates }
-  };
-}
-
-/**
- * Parse U.S. Treasury FiscalData Official Exchange Rates JSON and normalize to EUR base.
+ * Parse U.S. Treasury FiscalData "Treasury Reporting Rates of Exchange" JSON and normalize to EUR base.
+ *
+ * Only quarter-end records are used; amendments published between quarters cover a few currencies
+ * and would otherwise look like a sparse quarter. The EUR/USD rate of a quarter is the ECB reference
+ * rate of that day (or of the last business day up to 10 days before), otherwise the euro rate that
+ * Treasury itself reports. A quarter without either is skipped.
  */
 export function parseUsTreasuryJson(payload, { eurUsdByDate = {} } = {}) {
   const data = typeof payload === 'string' ? JSON.parse(payload) : payload;
@@ -409,8 +389,9 @@ export function parseUsTreasuryJson(payload, { eurUsdByDate = {} } = {}) {
   for (const row of data.data) {
     const desc = String(row?.country_currency_desc || '').trim();
     const qDate = String(row?.record_date || '').trim();
-    const rateUsd = Number(row?.exchange_rate);
-    if (!desc || !/^\d{4}-\d{2}-\d{2}$/.test(qDate) || !Number.isFinite(rateUsd) || rateUsd <= 0) {
+    const rateText = String(row?.exchange_rate ?? '').trim();
+    const rateUsd = /^\d+(\.\d+)?$/.test(rateText) ? Number(rateText) : NaN;
+    if (!desc || !isQuarterEnd(qDate) || !Number.isFinite(rateUsd) || rateUsd <= 0) {
       continue;
     }
     const iso = TREASURY_DESC_TO_ISO[desc];
@@ -418,7 +399,7 @@ export function parseUsTreasuryJson(payload, { eurUsdByDate = {} } = {}) {
     if (!byQuarter[qDate]) byQuarter[qDate] = { rawEurPerUsd: null, usdMap: {} };
     if (desc === 'Euro Zone-Euro') byQuarter[qDate].rawEurPerUsd = rateUsd;
     if (iso !== 'EUR' && iso !== 'USD' && byQuarter[qDate].usdMap[iso] === undefined) {
-      byQuarter[qDate].usdMap[iso] = rateUsd;
+      byQuarter[qDate].usdMap[iso] = rateText;
     }
   }
 
@@ -435,10 +416,12 @@ export function parseUsTreasuryJson(payload, { eurUsdByDate = {} } = {}) {
     if (!eurUsd && bucket.rawEurPerUsd > 0) {
       eurUsd = Number((1 / bucket.rawEurPerUsd).toFixed(6));
     }
-    if (!eurUsd) eurUsd = 1.08;
-    const eurMap = { USD: Number(eurUsd.toFixed(6)) };
+    if (!eurUsd) continue;
+    // Exact product, so that dividing by the EUR/USD rate again returns the published USD rate.
+    const eurUsdText = String(eurUsd);
+    const eurMap = { USD: eurUsd };
     for (const [ccy, usdToCcy] of Object.entries(bucket.usdMap)) {
-      eurMap[ccy] = Number((eurUsd * usdToCcy).toPrecision(8));
+      eurMap[ccy] = Number(multiplyDecimals(eurUsdText, usdToCcy));
     }
     rates[qDate] = eurMap;
   }
@@ -670,6 +653,30 @@ export function parseWorldBankIndicator(payload) {
   };
 }
 
+/**
+ * Parse a World Bank v2 response that covers many economies (country/all) into
+ * { ISO2: { year: value } }. Values keep the precision of the source.
+ */
+export function parseWorldBankSeries(payload) {
+  const data = typeof payload === 'string' ? JSON.parse(payload) : payload;
+  if (!Array.isArray(data) || data.length < 2 || !Array.isArray(data[1])) {
+    throw new Error('Invalid World Bank v2 response: expected [metadata, records] array');
+  }
+  if (Number(data[0]?.pages) > 1) {
+    throw new Error('World Bank v2 response is paginated: request a larger per_page');
+  }
+  const byEconomy = {};
+  for (const row of data[1]) {
+    const iso2 = String(row?.country?.id || '').toUpperCase();
+    const year = String(row?.date || '');
+    if (!iso2 || !/^\d{4}$/.test(year) || row.value === null || row.value === undefined) continue;
+    const num = Number(row.value);
+    if (!Number.isFinite(num)) continue;
+    (byEconomy[iso2] ||= {})[year] = num;
+  }
+  return byEconomy;
+}
+
 export const MAX_RESPONSE_BYTES = 16 * 1024 * 1024;
 export const MAX_REDIRECTS = 3;
 
@@ -739,7 +746,7 @@ export async function fetchAllowedText(
       const { response, host } = await fetchAllowlisted(check.url, fetchImpl, {
         method: 'GET',
         headers: {
-          'user-agent': 'open-fx-macro/2.0.0 (+https://github.com/shadojus/open-fx-macro)',
+          'user-agent': 'open-fx-macro/3.0.0 (+https://github.com/Shadojus/open-fx-macro)',
           accept: 'application/json, application/xml, text/xml, text/csv, */*'
         },
         signal: typeof AbortSignal?.timeout === 'function' ? AbortSignal.timeout(timeoutMs) : undefined
@@ -776,13 +783,22 @@ export async function fetchEcbHist90d(options = {}) {
   return parseEcbXml(xml);
 }
 
-export async function fetchOpenErLatest(options = {}) {
-  const text = await fetchAllowedText(OFFICIAL_URLS.openErEur, options);
-  return parseOpenErJson(text);
+/** Full ECB history since 1999 (about 8 MB). */
+export async function fetchEcbHist(options = {}) {
+  const xml = await fetchAllowedText(OFFICIAL_URLS.ecbHist, options);
+  return parseEcbXml(xml);
 }
 
+/**
+ * Latest Treasury quarters, or with `since` (YYYY-MM-DD) every quarter from that date on.
+ */
 export async function fetchUsTreasuryRates(options = {}) {
-  const text = await fetchAllowedText(options.url || OFFICIAL_URLS.usTreasuryRates, options);
+  let url = options.url || OFFICIAL_URLS.usTreasuryRates;
+  if (!options.url && options.since) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(options.since)) throw new Error(`Invalid since date: ${options.since}`);
+    url = `${url.split('?')[0]}?filter=record_date:gte:${options.since}&page[size]=10000&sort=-record_date`;
+  }
+  const text = await fetchAllowedText(url, options);
   return parseUsTreasuryJson(text, { eurUsdByDate: options.eurUsdByDate || {} });
 }
 
@@ -790,6 +806,36 @@ export async function fetchFrankfurter(date = 'latest', options = {}) {
   const path = date === 'latest' ? 'latest' : encodeURIComponent(date);
   const text = await fetchAllowedText(`https://api.frankfurter.dev/v1/${path}`, options);
   return parseFrankfurterJson(text);
+}
+
+/** One indicator for every economy and aggregate in a range of years. */
+export async function fetchWorldBankSeries(indicator, { startYear = 1995, endYear, ...options } = {}) {
+  const cleanInd = String(indicator || '').trim();
+  if (!/^[A-Z0-9._-]+$/i.test(cleanInd)) {
+    throw new Error(`Invalid World Bank indicator code: ${indicator}`);
+  }
+  const last = endYear ?? new Date().getUTCFullYear();
+  if (!Number.isInteger(startYear) || !Number.isInteger(last) || startYear > last) {
+    throw new Error(`Invalid year range: ${startYear}-${last}`);
+  }
+  const url = `${OFFICIAL_URLS.worldBankBase}/country/all/indicator/${cleanInd}?format=json&date=${startYear}:${last}&per_page=20000`;
+  return parseWorldBankSeries(await fetchAllowedText(url, options));
+}
+
+/** Economies of the World Bank with region; aggregates have the region "Aggregates". */
+export async function fetchWorldBankEconomies(options = {}) {
+  const text = await fetchAllowedText(`${OFFICIAL_URLS.worldBankBase}/country?format=json&per_page=400`, options);
+  const data = JSON.parse(text);
+  if (!Array.isArray(data) || !Array.isArray(data[1])) {
+    throw new Error('Invalid World Bank v2 country list');
+  }
+  return data[1].map((c) => ({
+    iso2: String(c.iso2Code || '').toUpperCase(),
+    iso3: String(c.id || '').toUpperCase(),
+    name: String(c.name || '').trim(),
+    region: String(c.region?.value || '').trim(),
+    aggregate: String(c.region?.value || '').trim() === 'Aggregates'
+  }));
 }
 
 export async function fetchWorldBankIndicator(iso, indicator = 'FP.CPI.TOTL.ZG', options = {}) {
