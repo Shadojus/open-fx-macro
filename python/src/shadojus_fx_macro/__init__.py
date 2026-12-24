@@ -2,15 +2,17 @@ from __future__ import annotations
 
 """shadojus-fx-macro
 
-Zero-dependency Python engine for ECB foreign exchange reference rates,
-exact Decimal triangular cross-currency conversion through EUR,
-weekend/holiday backward date resolution, and sovereign macroeconomic indicators.
+Zero-dependency Python engine for reference FX rates (ECB daily, U.S. Treasury
+quarterly), exact Decimal cross-currency conversion through EUR, weekend/holiday
+backward date resolution, and World Bank macroeconomic indicators.
 """
 
 from shadojus_fx_macro.converter import (
     ConversionResult,
     FxEngine,
     InflationAdjustResult,
+    MAX_QUARTERLY_AGE_DAYS,
+    STATUTORY_ANCHOR_PEGS,
     MacroSnapshot,
     RateSeriesResult,
     ResolvedRate,
@@ -19,6 +21,7 @@ from shadojus_fx_macro.converter import (
     create_fx_engine,
     find_seed_path,
     find_sources_path,
+    get_dataset_meta,
     get_default_engine,
     get_rates,
     inflation_adjust,
@@ -44,7 +47,7 @@ from shadojus_fx_macro.ecb_xml import (
     parse_ecb_xml,
 )
 
-__version__ = "1.0.0"
+__version__ = "3.0.0"
 
 __all__ = [
     "__version__",
@@ -60,6 +63,7 @@ __all__ = [
     "get_rates",
     "list_currencies",
     "list_countries",
+    "get_dataset_meta",
     "round_decimal",
     "load_seed_dataset",
     "load_sources_manifest",
@@ -72,6 +76,8 @@ __all__ = [
     "RateSeriesResult",
     "MacroSnapshot",
     "InflationAdjustResult",
+    "STATUTORY_ANCHOR_PEGS",
+    "MAX_QUARTERLY_AGE_DAYS",
     # ECB XML & Allowlist API
     "ALLOWLISTED_HOSTS",
     "OFFICIAL_URLS",

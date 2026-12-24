@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * Zero-dependency HTTP REST server for @shadojus/open-fx-macro.
- * Features: OpenAPI 3.1.0, ETag 304 Not Modified, IPv6 /64 RateLimiter, CORS.
+ * Features: OpenAPI 3.1.0, ETag 304 Not Modified, rate limiter (IPv6 grouped by /64), CORS.
  */
 
 import http from 'node:http';
@@ -123,7 +123,7 @@ export function buildOpenApiSpec() {
       title: 'open-fx-macro API',
       version: PACKAGE_VERSION,
       description:
-        'Zero-dependency official central-bank reference FX rates, triangular converter with weekend/holiday backward resolution, and sovereign macro indicators (ECB, Bundesbank, SNB, World Bank CC BY 4.0).',
+        'Zero-dependency reference FX rates (ECB daily, U.S. Treasury quarterly), exact triangular converter with weekend/holiday backward resolution, and World Bank macro indicators (CC BY 4.0).',
       license: { name: 'MIT', url: 'https://opensource.org/licenses/MIT' }
     },
     servers: [{ url: '/' }],
@@ -142,7 +142,8 @@ export function buildOpenApiSpec() {
       },
       '/v1/rates': {
         get: {
-          summary: 'Get official FX reference rates for a base currency and date',
+          summary:
+            'Reference rates for a base currency. With a date: ECB currencies of that business day. Without: all currencies, quarterly ones dated in rateDates',
           parameters: [
             { name: 'base', in: 'query', schema: { type: 'string', default: 'EUR' } },
             { name: 'date', in: 'query', schema: { type: 'string', format: 'date', example: meta.latestDate } },
@@ -195,7 +196,7 @@ export function buildOpenApiSpec() {
       },
       '/v1/series': {
         get: {
-          summary: 'Historical FX rate series for a currency pair',
+          summary: 'Historical rate series for a pair: business days for ECB pairs, quarter ends otherwise',
           parameters: [
             { name: 'from', in: 'query', required: true, schema: { type: 'string', example: 'EUR' } },
             { name: 'to', in: 'query', required: true, schema: { type: 'string', example: 'USD' } },
@@ -211,7 +212,7 @@ export function buildOpenApiSpec() {
       },
       '/v1/macro': {
         get: {
-          summary: 'List all sovereign macro countries with GDP, population, and latest CPI inflation',
+          summary: 'List all countries and World Bank aggregates with GDP, population, and latest CPI inflation',
           responses: {
             '200': { description: 'Sovereign macro countries list' }
           }
@@ -237,7 +238,12 @@ export function buildOpenApiSpec() {
             { name: 'amount', in: 'query', required: true, schema: { type: 'number', example: 1000 } },
             { name: 'fromYear', in: 'query', required: true, schema: { type: 'integer', example: 2018 } },
             { name: 'toYear', in: 'query', required: true, schema: { type: 'integer', example: 2024 } },
-            { name: 'decimals', in: 'query', schema: { type: 'integer', default: 2 } }
+            { name: 'decimals', in: 'query', schema: { type: 'integer', default: 2, minimum: 0, maximum: 12 } },
+            {
+              name: 'roundingMode',
+              in: 'query',
+              schema: { type: 'string', enum: ['half-even', 'half-up', 'floor', 'ceil'], default: 'half-even' }
+            }
           ],
           responses: {
             '200': { description: 'Inflation-adjusted amount and compounding breakdown' },
@@ -259,6 +265,15 @@ export function buildOpenApiSpec() {
       }
     }
   };
+}
+
+/** Query value as a number; empty or non-numeric text is rejected instead of becoming 0 or NaN. */
+function numberParam(q, name) {
+  const raw = q.get(name);
+  if (raw === null || raw.trim() === '' || !Number.isFinite(Number(raw))) {
+    throw new RangeError(`Query parameter ${name} must be a number`);
+  }
+  return Number(raw);
 }
 
 function makeEtag(bodyBuf) {
@@ -392,9 +407,9 @@ export function createServer({
           sendJson(req, res, 400, { error: 'Missing required query parameters: amount, from, to' }, rlHeaders);
           return;
         }
-        const amount = Number(amountStr);
+        const amount = numberParam(q, 'amount');
         const date = q.get('date') || undefined;
-        const decimals = q.has('decimals') ? Number(q.get('decimals')) : 4;
+        const decimals = q.has('decimals') ? numberParam(q, 'decimals') : 4;
         const roundingMode = q.get('roundingMode') || 'half-even';
         const result = await convert(amount, from, to, { date, decimals, roundingMode, live, fetchImpl });
         sendJson(req, res, 200, result, rlHeaders);
@@ -431,8 +446,15 @@ export function createServer({
           sendJson(req, res, 400, { error: 'Missing required query parameters: amount, fromYear, toYear' }, rlHeaders);
           return;
         }
-        const decimals = q.has('decimals') ? Number(q.get('decimals')) : 2;
-        const result = inflationAdjust(Number(amountStr), country, Number(fromYear), Number(toYear), { decimals });
+        const decimals = q.has('decimals') ? numberParam(q, 'decimals') : 2;
+        const roundingMode = q.get('roundingMode') || 'half-even';
+        const result = inflationAdjust(
+          numberParam(q, 'amount'),
+          country,
+          numberParam(q, 'fromYear'),
+          numberParam(q, 'toYear'),
+          { decimals, roundingMode }
+        );
         sendJson(req, res, 200, result, rlHeaders);
         return;
       }

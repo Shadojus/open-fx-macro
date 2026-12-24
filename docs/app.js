@@ -1,11 +1,12 @@
 /**
- * Open FX Macro — Dark-Instrument Central-Bank Terminal
- * Zero external dependencies. Pure vanilla ES2022+ JavaScript.
- * Provides:
- *   1. FX Cross-Matrix with TARGET2 backward holiday/weekend resolution
- *   2. 90-Day Sparkline Terminal with SVG chart & 33-currency watchlist
- *   3. Audit-Grade Currency Converter with BigInt rational math & EUR triangulation
- *   4. Sovereign Macro Table & CPI Inflation Purchasing Power Calculator
+ * Open FX Macro — web terminal
+ * No external dependencies. All rates are computed by the shared engine (engine.js, generated
+ * from src/engine.mjs), so this page returns exactly what the Node, Python, REST and MCP
+ * surfaces return:
+ *   1. FX cross matrix with backward resolution over weekends and TARGET closing days
+ *   2. Rate history with SVG chart and watchlist (daily ECB layer, quarterly Treasury layer)
+ *   3. Converter with exact BigInt arithmetic and the derivation of every result
+ *   4. Macro table and CPI purchasing power calculator (World Bank)
  */
 
 (() => {
@@ -39,39 +40,20 @@
       codes: ['USD', 'CAD', 'BRL', 'MXN', 'ZAR', 'TRY', 'ILS', 'AED', 'SAR']
     },
     all: {
-      name: 'All Currencies (167)',
+      name: 'All Currencies',
       codes: [] // filled dynamically
     }
   };
 
-  const STATUTORY_ANCHOR_PEGS = {
-    XPF: { anchor: 'EUR', mult: 119.33174 },
-    FKP: { anchor: 'GBP', mult: 1 },
-    GIP: { anchor: 'GBP', mult: 1 },
-    SHP: { anchor: 'GBP', mult: 1 },
-    GGP: { anchor: 'GBP', mult: 1 },
-    JEP: { anchor: 'GBP', mult: 1 },
-    IMP: { anchor: 'GBP', mult: 1 },
-    FOK: { anchor: 'DKK', mult: 1 },
-    KID: { anchor: 'AUD', mult: 1 },
-    TVD: { anchor: 'AUD', mult: 1 },
-    BTN: { anchor: 'INR', mult: 1 },
-    MOP: { anchor: 'HKD', mult: 1.03 },
-    AWG: { anchor: 'USD', mult: 1.79 },
-    CNH: { anchor: 'CNY', mult: 1 }
-  };
+  const { createFxEngine, lookupRate, roundDecimal, SOURCE_TREASURY } = globalThis.OpenFxMacroEngine;
 
-  function resolveFromMapWithPegs(map, code, baseCurrency = 'EUR') {
-    if (code === baseCurrency) return 1;
-    if (map && map[code] != null) return map[code];
-    if (code === 'XCG' && map?.ANG != null) return map.ANG;
-    if (code === 'ANG' && map?.XCG != null) return map.XCG;
-    const peg = STATUTORY_ANCHOR_PEGS[code];
-    if (peg) {
-      const anchorVal = peg.anchor === baseCurrency ? 1 : map?.[peg.anchor];
-      if (anchorVal != null) return Number((anchorVal * peg.mult).toPrecision(8));
-    }
-    return null;
+  // Business days shown in the daily rate history
+  const HISTORY_DAYS = 90;
+  // Years shown in the CPI bar chart
+  const CPI_CHART_YEARS = 10;
+
+  function escapeHtml(value) {
+    return String(value).replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
   }
 
   // Convert ISO-2 country code to emoji flag
@@ -81,102 +63,11 @@
     return String.fromCodePoint(...[...upper].map(c => 127397 + c.charCodeAt(0)));
   }
 
-  // --- Exact BigInt Rational Arithmetic ---
-  // Every finite JavaScript number fits; larger text input would make BigInt arithmetic block the process.
-  const MAX_NUMERIC_LENGTH = 400;
-  const MAX_NUMERIC_EXPONENT = 400;
-
-  function parseDecimalToScaledBigInt(value) {
-    const str = typeof value === 'number' ? value.toString() : String(value).trim();
-    if (str.length > MAX_NUMERIC_LENGTH) {
-      throw new RangeError(`Numeric value is too long (max ${MAX_NUMERIC_LENGTH} characters)`);
-    }
-    if (!/^[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?$/.test(str)) {
-      throw new TypeError(`Invalid numeric value: ${value}`);
-    }
-    const negative = str.startsWith('-');
-    const unsigned = str.replace(/^[+-]/, '');
-    const [mantissa, expPart] = unsigned.split(/[eE]/);
-    const exp = expPart ? parseInt(expPart, 10) : 0;
-    if (Math.abs(exp) > MAX_NUMERIC_EXPONENT) {
-      throw new RangeError(`Exponent out of range (max ${MAX_NUMERIC_EXPONENT})`);
-    }
-    const dotIdx = mantissa.indexOf('.');
-    let digits = dotIdx >= 0 ? mantissa.slice(0, dotIdx) + mantissa.slice(dotIdx + 1) : mantissa;
-    const fracLen = dotIdx >= 0 ? mantissa.length - dotIdx - 1 : 0;
-    let scale = fracLen - exp;
-    if (scale < 0) {
-      digits += '0'.repeat(-scale);
-      scale = 0;
-    }
-    digits = digits.replace(/^0+(?=\d)/, '') || '0';
-    let intVal = BigInt(digits);
-    if (negative && intVal !== 0n) intVal = -intVal;
-    return { intVal, scale };
-  }
-
-  function divideAndRoundRational(numerator, denominator, decimals = 4, roundingMode = 'half-even') {
-    if (!Number.isInteger(decimals) || decimals < 0 || decimals > 12) {
-      throw new RangeError(`decimals must be between 0 and 12 (got ${decimals})`);
-    }
-    if (denominator === 0n) throw new RangeError('Division by zero');
-
-    let num = numerator;
-    let den = denominator;
-    if (den < 0n) {
-      num = -num;
-      den = -den;
-    }
-    const negative = num < 0n;
-    const absNum = negative ? -num : num;
-    const scaleFactor = 10n ** BigInt(decimals);
-    const scaledNum = absNum * scaleFactor;
-    let quotient = scaledNum / den;
-    const remainder = scaledNum % den;
-
-    if (remainder !== 0n) {
-      const twiceRem = remainder * 2n;
-      if (roundingMode === 'half-up') {
-        if (twiceRem >= den) quotient += 1n;
-      } else if (roundingMode === 'half-even') {
-        if (twiceRem > den || (twiceRem === den && (quotient & 1n) === 1n)) {
-          quotient += 1n;
-        }
-      } else if (roundingMode === 'ceil') {
-        if (!negative) quotient += 1n;
-      } else if (roundingMode === 'floor') {
-        if (negative) quotient += 1n;
-      }
-    }
-
-    const signedQuotient = negative && quotient !== 0n ? -quotient : quotient;
-    if (decimals === 0) return Number(signedQuotient);
-
-    const signStr = signedQuotient < 0n ? '-' : '';
-    const absStr = (signedQuotient < 0n ? -signedQuotient : signedQuotient)
-      .toString()
-      .padStart(decimals + 1, '0');
-    const intPart = absStr.slice(0, absStr.length - decimals);
-    const fracPart = absStr.slice(absStr.length - decimals);
-    return Number(`${signStr}${intPart}.${fracPart}`);
-  }
-
-  function roundDecimal(value, decimals = 4, roundingMode = 'half-even') {
-    const { intVal, scale } = parseDecimalToScaledBigInt(value);
-    return divideAndRoundRational(intVal, 10n ** BigInt(scale), decimals, roundingMode);
-  }
-
   // --- Calendar Date Utilities ---
   function stepBackDate(isoDate, days) {
     const d = new Date(`${isoDate}T00:00:00Z`);
     d.setUTCDate(d.getUTCDate() - days);
     return d.toISOString().slice(0, 10);
-  }
-
-  function diffDays(laterIso, earlierIso) {
-    const a = Date.parse(`${laterIso}T00:00:00Z`);
-    const b = Date.parse(`${earlierIso}T00:00:00Z`);
-    return Math.round((a - b) / 86400000);
   }
 
   function getDayOfWeekName(isoDate) {
@@ -193,7 +84,7 @@
     earliestDate: '',
     latestDate: '',
     macroList: [],
-    macroMap: new Map(),
+    meta: null,
 
     // UI state
     activeTab: 'matrix',
@@ -218,309 +109,70 @@
 
     // Macro state
     macroSearch: '',
-    macroRegion: 'all',
+    macroRegion: 'countries',
     macroSort: { col: 'gdpUsd', asc: false },
     cpiAmount: 1000,
     cpiCountry: 'US',
-    cpiFromYear: 2015,
-    cpiToYear: 2024
+    cpiFromYear: null,
+    cpiToYear: null
   };
 
-  // --- FX Engine Class ---
-  class FxEngine {
-    constructor(dataset) {
-      this.dataset = dataset;
-      this.baseCurrency = (dataset.baseCurrency || 'EUR').toUpperCase();
-      this.sortedDates = Object.keys(dataset.rates || {}).sort();
-      this.earliestDate = this.sortedDates[0];
-      this.latestDate = this.sortedDates[this.sortedDates.length - 1];
+  // --- Engine adapter ---
+  // Rates, dates and rounding come from the shared engine. The adapter only adds what the terminal
+  // shows on top: the two EUR legs of a cross rate, a note on the date and the extremes of a series.
+  function createTerminalEngine(dataset) {
+    const core = createFxEngine(dataset);
+    const meta = core.getDatasetMeta();
+    const base = meta.baseCurrency;
+    const dailyDates = Object.keys(dataset.rates || {}).sort();
+    const quarterly = dataset.treasuryQuarterlyRates || {};
 
-      this.spotRates = dataset.spotRates || {};
-      this.spotDate = dataset.spotDate || this.latestDate;
-      this.treasuryQuarterly = dataset.treasuryQuarterlyRates || {};
-      this.sortedQuarters = Object.keys(this.treasuryQuarterly).sort();
-      this.latestQuarter = this.sortedQuarters[this.sortedQuarters.length - 1] || '';
-
-      this.currencyMap = new Map();
-      for (const c of dataset.currencies || []) {
-        this.currencyMap.set(c.code.toUpperCase(), c);
-      }
-
-      this.macroByIso2 = new Map();
-      for (const m of dataset.macro || []) {
-        this.macroByIso2.set(m.iso2.toUpperCase(), m);
-      }
+    function dateNote(res) {
+      if (res.source === SOURCE_TREASURY) return 'Quarter-End Rate';
+      if (res.fallbackDays === 0) return 'Business Day';
+      if (res.requestedDate > meta.latestDate) return 'After Latest Dataset Day';
+      const dow = getDayOfWeekName(res.requestedDate);
+      if (dow === 'Sat' || dow === 'Sun') return `Weekend (${dow})`;
+      return 'No ECB Publication (TARGET Closing Day)';
     }
 
-    isEcbCurrency(code) {
-      if (code === this.baseCurrency) return true;
-      return Boolean(this.currencyMap.get(code)?.ecbReference);
+    function legs(res) {
+      const day = dataset.rates[res.effectiveRateDate] || {};
+      const map = res.source === SOURCE_TREASURY ? { ...day, ...(quarterly[res.effectiveRateDate] || {}) } : day;
+      const leg = (code) => String(lookupRate(map, code, base)?.value ?? '?');
+      return { numStr: leg(res.to), denStr: leg(res.from) };
     }
 
-    resolveMergedMapForDate(isoDate) {
-      const dayRates = this.dataset.rates[isoDate] || {};
-      if (this.latestQuarter && isoDate <= this.latestQuarter) {
-        let qPick = this.sortedQuarters[0];
-        for (let i = this.sortedQuarters.length - 1; i >= 0; i--) {
-          if (this.sortedQuarters[i] <= isoDate) {
-            qPick = this.sortedQuarters[i];
-            break;
-          }
+    const decorate = (res) => ({ ...res, reason: dateNote(res), ...legs(res) });
+
+    return {
+      meta,
+      /** The ECB business day a date resolves to. Throws outside the dataset. */
+      resolveDay(date) {
+        return decorate(core.resolveRate(base, base, { date }));
+      },
+      resolveRate: (from, to, options) => decorate(core.resolveRate(from, to, options)),
+      convert: (amount, from, to, options) => decorate(core.convert(amount, from, to, options)),
+      /** Last 90 business days for a daily pair, all quarter ends otherwise. Null without data. */
+      rateSeries(from, to) {
+        let series = core.rateSeries(from, to);
+        if (series.interval === 'business-day' && dailyDates.length > HISTORY_DAYS) {
+          series = core.rateSeries(from, to, { startDate: dailyDates[dailyDates.length - HISTORY_DAYS] });
         }
-        return { ...(this.treasuryQuarterly[qPick] || {}), ...dayRates };
-      }
-      const latestQ = this.latestQuarter ? (this.treasuryQuarterly[this.latestQuarter] || {}) : {};
-      return { ...latestQ, ...this.spotRates, ...dayRates };
-    }
-
-    resolveEffectiveDate(requestedDateInput, maxFallbackDays = 14) {
-      const requestedDate = requestedDateInput ? String(requestedDateInput).trim() : this.latestDate;
-      const targetDate = requestedDate > this.latestDate ? this.latestDate : requestedDate;
-
-      for (let offset = 0; offset <= maxFallbackDays; offset++) {
-        const candidate = stepBackDate(targetDate, offset);
-        if (this.dataset.rates[candidate]) {
-          const fallbackDays = diffDays(requestedDate, candidate);
-          let reason = 'Business Day';
-          if (fallbackDays > 0) {
-            const reqDow = getDayOfWeekName(requestedDate);
-            if (reqDow === 'Sun' || reqDow === 'Sat') {
-              reason = `Weekend (${reqDow})`;
-            } else if (requestedDate.endsWith('-01-01')) {
-              reason = "New Year's Day (TARGET2 Holiday)";
-            } else {
-              reason = 'TARGET2 Bank Holiday';
-            }
-          }
-          return {
-            requestedDate,
-            effectiveRateDate: candidate,
-            fallbackDays,
-            reason
-          };
-        }
-        if (candidate < this.earliestDate) break;
-      }
-
-      return {
-        requestedDate,
-        effectiveRateDate: this.latestDate,
-        fallbackDays: diffDays(requestedDate, this.latestDate),
-        reason: 'Dataset Boundary Fallback'
-      };
-    }
-
-    getEurRateRational(dayRates, code) {
-      if (code === this.baseCurrency) {
-        return { intVal: 1n, scale: 0 };
-      }
-      const raw = resolveFromMapWithPegs(dayRates, code, this.baseCurrency);
-      if (raw === undefined || raw === null) {
-        throw new RangeError(`Missing ${this.baseCurrency}->${code} rate`);
-      }
-      return parseDecimalToScaledBigInt(raw);
-    }
-
-    resolveRate(from, to, options = {}) {
-      const fromCode = from.toUpperCase();
-      const toCode = to.toUpperCase();
-      const maxFallbackDays = options.maxFallbackDays ?? 14;
-      const rateDecimals = options.rateDecimals ?? 6;
-      const roundingMode = options.roundingMode ?? 'half-even';
-
-      const dateResolution = this.resolveEffectiveDate(options.date, maxFallbackDays);
-      const dayRates = this.resolveMergedMapForDate(options.date ? dateResolution.effectiveRateDate : this.spotDate);
-
-      let rate = 1;
-      let inverseRate = 1;
-      let numStr = '1';
-      let denStr = '1';
-
-      if (fromCode !== toCode) {
-        const fromR = this.getEurRateRational(dayRates, fromCode);
-        const toR = this.getEurRateRational(dayRates, toCode);
-        const num = toR.intVal * (10n ** BigInt(fromR.scale));
-        const den = fromR.intVal * (10n ** BigInt(toR.scale));
-        rate = divideAndRoundRational(num, den, rateDecimals, roundingMode);
-        inverseRate = divideAndRoundRational(den, num, rateDecimals, roundingMode);
-        const toRaw = resolveFromMapWithPegs(dayRates, toCode, this.baseCurrency);
-        const fromRaw = resolveFromMapWithPegs(dayRates, fromCode, this.baseCurrency);
-        numStr = (toCode === 'EUR' ? 1 : toRaw).toString();
-        denStr = (fromCode === 'EUR' ? 1 : fromRaw).toString();
-      }
-
-      return {
-        from: fromCode,
-        to: toCode,
-        rate,
-        inverseRate,
-        requestedDate: dateResolution.requestedDate,
-        effectiveRateDate: dateResolution.effectiveRateDate,
-        fallbackDays: dateResolution.fallbackDays,
-        reason: dateResolution.reason,
-        numStr,
-        denStr,
-        triangulatedVia: (fromCode !== this.baseCurrency && toCode !== this.baseCurrency) ? this.baseCurrency : null
-      };
-    }
-
-    convert(amount, from, to, options = {}) {
-      const decimals = options.decimals ?? 4;
-      const roundingMode = options.roundingMode ?? 'half-even';
-      const resolved = this.resolveRate(from, to, options);
-
-      let converted;
-      if (from === to) {
-        converted = roundDecimal(amount, decimals, roundingMode);
-      } else {
-        const dayRates = this.resolveMergedMapForDate(options.date ? resolved.effectiveRateDate : this.spotDate);
-        const amtR = parseDecimalToScaledBigInt(amount);
-        const fromR = this.getEurRateRational(dayRates, from.toUpperCase());
-        const toR = this.getEurRateRational(dayRates, to.toUpperCase());
-        const num = amtR.intVal * toR.intVal * (10n ** BigInt(fromR.scale));
-        const den = fromR.intVal * (10n ** BigInt(amtR.scale + toR.scale));
-        converted = divideAndRoundRational(num, den, decimals, roundingMode);
-      }
-      if (!Number.isFinite(converted)) {
-        throw new RangeError('Converted amount is out of range');
-      }
-
-      return {
-        amount,
-        from,
-        to,
-        converted,
-        rate: resolved.rate,
-        inverseRate: resolved.inverseRate,
-        requestedDate: resolved.requestedDate,
-        effectiveRateDate: resolved.effectiveRateDate,
-        fallbackDays: resolved.fallbackDays,
-        reason: resolved.reason,
-        triangulatedVia: resolved.triangulatedVia,
-        decimals,
-        roundingMode,
-        numStr: resolved.numStr,
-        denStr: resolved.denStr
-      };
-    }
-
-    rateSeries(from, to) {
-      const fUp = from.toUpperCase();
-      const tUp = to.toUpperCase();
-      const bothEcb = this.isEcbCurrency(fUp) && this.isEcbCurrency(tUp);
-      const points = [];
-
-      if (bothEcb) {
-        for (const date of this.sortedDates) {
-          const res = this.resolveRate(fUp, tUp, { date, maxFallbackDays: 0 });
-          points.push({ date, rate: res.rate });
-        }
-      } else {
-        for (const qDate of this.sortedQuarters) {
-          const qMap = { ...(this.dataset.rates[qDate] || {}), ...(this.treasuryQuarterly[qDate] || {}) };
-          const fVal = resolveFromMapWithPegs(qMap, fUp, this.baseCurrency);
-          const tVal = resolveFromMapWithPegs(qMap, tUp, this.baseCurrency);
-          if (fVal == null || tVal == null) continue;
-          const fromR = parseDecimalToScaledBigInt(fVal);
-          const toR = parseDecimalToScaledBigInt(tVal);
-          const r = fUp === tUp ? 1 : divideAndRoundRational(
-            toR.intVal * (10n ** BigInt(fromR.scale)),
-            fromR.intVal * (10n ** BigInt(toR.scale)),
-            6,
-            'half-even'
-          );
-          points.push({ date: qDate, rate: r });
-        }
-        const spotPtDate = this.spotDate > this.latestDate ? this.spotDate : this.latestDate;
-        if (!points.length || spotPtDate > points[points.length - 1].date) {
-          const spotRes = this.resolveRate(fUp, tUp, {});
-          points.push({ date: spotPtDate, rate: spotRes.rate });
-        }
-      }
-
-      if (points.length === 0) return null;
-
-      let min = points[0].rate;
-      let max = points[0].rate;
-      let minDate = points[0].date;
-      let maxDate = points[0].date;
-      let sum = 0;
-
-      for (const p of points) {
-        if (p.rate < min) { min = p.rate; minDate = p.date; }
-        if (p.rate > max) { max = p.rate; maxDate = p.date; }
-        sum += p.rate;
-      }
-
-      const first = points[0].rate;
-      const last = points[points.length - 1].rate;
-      const mean = roundDecimal(sum / points.length, 6, 'half-even');
-      const changePct = roundDecimal(((last - first) / first) * 100, 4, 'half-even');
-
-      return {
-        from,
-        to,
-        startDate: points[0].date,
-        endDate: points[points.length - 1].date,
-        count: points.length,
-        min,
-        max,
-        minDate,
-        maxDate,
-        mean,
-        first,
-        last,
-        changePct,
-        points
-      };
-    }
-
-    inflationAdjust(amount, iso2, fromYear, toYear, decimals = 2) {
-      const snap = this.macroByIso2.get(iso2.toUpperCase());
-      if (!snap) throw new Error(`Unknown country ${iso2}`);
-      const cpi = snap.cpiInflationAnnual || {};
-
-      let multiplier = 1;
-      const annualRates = {};
-      const fromY = Number(fromYear);
-      const toY = Number(toYear);
-
-      if (fromY < toY) {
-        for (let y = fromY + 1; y <= toY; y++) {
-          const r = cpi[String(y)] ?? 0;
-          annualRates[String(y)] = r;
-          multiplier *= (1 + r / 100);
-        }
-      } else if (fromY > toY) {
-        for (let y = toY + 1; y <= fromY; y++) {
-          const r = cpi[String(y)] ?? 0;
-          annualRates[String(y)] = r;
-          multiplier /= (1 + r / 100);
-        }
-      }
-
-      const adjustedAmount = roundDecimal(amount * multiplier, decimals, 'half-even');
-      const cumulativeInflationPct = roundDecimal((multiplier - 1) * 100, 2, 'half-even');
-      const diffYears = Math.abs(toY - fromY);
-      const cagrPct = diffYears > 0
-        ? roundDecimal((Math.pow(multiplier, 1 / diffYears) - 1) * 100, 2, 'half-even')
-        : 0;
-
-      return {
-        amount,
-        country: snap.iso2,
-        countryName: snap.name,
-        currency: snap.currency,
-        fromYear: fromY,
-        toYear: toY,
-        adjustedAmount,
-        cumulativeInflationPct,
-        cagrPct,
-        multiplier: roundDecimal(multiplier, 6, 'half-even'),
-        annualRates,
-        allRates: snap.cpiInflationAnnual
-      };
-    }
+        if (!series.count) return null;
+        const minPoint = series.points.find((p) => p.rate === series.min);
+        const maxPoint = series.points.find((p) => p.rate === series.max);
+        return { ...series, minDate: minPoint.date, maxDate: maxPoint.date };
+      },
+      inflationAdjust(amount, country, fromYear, toYear) {
+        const res = core.inflationAdjust(amount, country, fromYear, toYear);
+        const years = Math.abs(res.toYear - res.fromYear);
+        const cagrPct = years > 0 ? roundDecimal((Math.pow(res.multiplier, 1 / years) - 1) * 100, 2) : 0;
+        return { ...res, cagrPct };
+      },
+      macroSnapshot: core.macroSnapshot,
+      listCountries: core.listCountries
+    };
   }
 
   let engine = null;
@@ -679,21 +331,42 @@
 
   // --- UI Renderers ---
 
+  function sourceLabel(source) {
+    return source === SOURCE_TREASURY
+      ? 'U.S. Treasury Reporting Rates of Exchange (quarter end)'
+      : 'ECB Euro Foreign Exchange Reference Rates';
+  }
+
   // 1. Matrix View
   function renderCrossMatrix() {
     const matrixDateInput = document.getElementById('matrix-date');
-    const requestedDate = matrixDateInput ? matrixDateInput.value : state.latestDate;
-    const resolution = engine.resolveEffectiveDate(requestedDate);
-
-    // Update resolution badge
+    const requestedDate = (matrixDateInput && matrixDateInput.value) || state.latestDate;
     const badgeEl = document.getElementById('matrix-res-badge');
+    const tableWrap = document.getElementById('matrix-table-wrap');
+    if (!tableWrap) return;
+
+    let resolution;
+    try {
+      resolution = engine.resolveDay(requestedDate);
+    } catch (err) {
+      if (badgeEl) {
+        badgeEl.className = 'resolution-banner';
+        badgeEl.innerHTML = `<strong>No rates:</strong> ${escapeHtml(err.message)}`;
+      }
+      tableWrap.innerHTML = '';
+      const inspector = document.getElementById('matrix-inspector-container');
+      if (inspector) inspector.innerHTML = '';
+      return;
+    }
+
     if (badgeEl) {
+      const quarterNote = ' Currencies outside the ECB reference set use the latest U.S. Treasury quarter-end rate on or before that day (hover a cell for its date).';
       if (resolution.fallbackDays === 0) {
         badgeEl.className = 'resolution-banner direct';
-        badgeEl.innerHTML = `<strong>TARGET2 Business Day:</strong> Rates effective for ${resolution.effectiveRateDate} (0 fallback days)`;
+        badgeEl.innerHTML = `<strong>ECB Business Day:</strong> Rates effective for ${resolution.effectiveRateDate} (0 fallback days).${quarterNote}`;
       } else {
         badgeEl.className = 'resolution-banner';
-        badgeEl.innerHTML = `<strong>Backward Resolution:</strong> ${resolution.requestedDate} &rarr; <strong>${resolution.effectiveRateDate}</strong> (${resolution.fallbackDays}d fallback: ${resolution.reason})`;
+        badgeEl.innerHTML = `<strong>Backward Resolution:</strong> ${resolution.requestedDate} &rarr; <strong>${resolution.effectiveRateDate}</strong> (${resolution.fallbackDays}d fallback: ${resolution.reason}).${quarterNote}`;
       }
     }
 
@@ -702,9 +375,6 @@
     if (groupKey === 'all' || !currencyCodes.length) {
       currencyCodes = state.currencies.map(c => c.code);
     }
-
-    const tableWrap = document.getElementById('matrix-table-wrap');
-    if (!tableWrap) return;
 
     let html = '<table class="matrix-table" id="fx-matrix-table">';
     html += '<thead><tr><th>Base \\ Quote</th>';
@@ -721,9 +391,17 @@
         if (fromCode === toCode) {
           html += `<td class="cell-self" data-from="${fromCode}" data-to="${toCode}">1.0000</td>`;
         } else {
-          const res = engine.resolveRate(fromCode, toCode, { date: resolution.effectiveRateDate, rateDecimals: 4 });
           const isSelected = state.selectedPair.from === fromCode && state.selectedPair.to === toCode;
-          html += `<td class="matrix-cell cell-num ${isSelected ? 'cell-active' : ''}" data-from="${fromCode}" data-to="${toCode}" data-rate="${res.rate}">${res.rate.toFixed(4)}</td>`;
+          let res = null;
+          try {
+            res = engine.resolveRate(fromCode, toCode, { date: resolution.effectiveRateDate, rateDecimals: 4 });
+          } catch {
+            // No reference rate for this pair on this date: the cell stays empty instead of showing a guess
+          }
+          const cellClass = `matrix-cell cell-num ${isSelected ? 'cell-active' : ''}`;
+          html += res
+            ? `<td class="${cellClass}" data-from="${fromCode}" data-to="${toCode}" data-rate="${res.rate}" title="${res.effectiveRateDate} · ${res.source}">${res.rate.toFixed(4)}</td>`
+            : `<td class="${cellClass}" data-from="${fromCode}" data-to="${toCode}" title="No reference rate for this date">&ndash;</td>`;
         }
       }
       html += '</tr>';
@@ -766,8 +444,14 @@
 
     const { from, to } = state.selectedPair;
     const matrixDateInput = document.getElementById('matrix-date');
-    const requestedDate = matrixDateInput ? matrixDateInput.value : state.latestDate;
-    const res = engine.resolveRate(from, to, { date: requestedDate, rateDecimals: 6 });
+    const requestedDate = (matrixDateInput && matrixDateInput.value) || state.latestDate;
+    let res;
+    try {
+      res = engine.resolveRate(from, to, { date: requestedDate, rateDecimals: 6 });
+    } catch (err) {
+      container.innerHTML = `<div class="inspector-card"><div class="inspector-meta"><div class="inspector-pair">${from} &rarr; ${to}</div><div class="inspector-details"><span>${escapeHtml(err.message)}</span></div></div></div>`;
+      return;
+    }
 
     const fromMeta = state.currencyMap.get(from) || { name: from };
     const toMeta = state.currencyMap.get(to) || { name: to };
@@ -783,7 +467,9 @@
             <span>Effective Date: <strong>${res.effectiveRateDate}</strong></span>
             <span>Inverse (1 ${to}): <strong>${res.inverseRate.toFixed(6)} ${from}</strong></span>
             <span>Triangulation: <strong>${res.triangulatedVia ? `EUR Cross (${res.numStr} / ${res.denStr})` : 'Direct Base'}</strong></span>
-            <span>TARGET2: <strong>${res.fallbackDays === 0 ? 'Direct Trading Day' : `${res.fallbackDays}d fallback`}</strong></span>
+            <span>Date: <strong>${res.fallbackDays === 0 ? res.reason : `${res.fallbackDays}d fallback (${res.reason})`}</strong></span>
+            <span>Source: <strong>${sourceLabel(res.source)}</strong></span>
+            ${res.pegged.length ? `<span>Statutory peg: <strong>${res.pegged.join(', ')}</strong></span>` : ''}
           </div>
         </div>
         <div class="inspector-rate">
@@ -815,7 +501,7 @@
     });
   }
 
-  // 2. 90-Day Sparkline View
+  // 2. Rate History View
   function renderSparklineTerminal() {
     const from = state.sparklineFrom;
     const to = state.sparklineTo;
@@ -827,7 +513,23 @@
     if (toSel && toSel.value !== to) toSel.value = to;
 
     const series = engine.rateSeries(from, to);
-    if (!series) return;
+    const chartWrapEl = document.getElementById('sparkline-chart-wrap');
+    const subtitleEl = document.getElementById('chart-pair-subtitle');
+    if (!series) {
+      for (const id of ['kpi-latest-rate', 'kpi-high-rate', 'kpi-low-rate', 'kpi-change-rate']) {
+        const el = document.getElementById(id);
+        if (el) el.textContent = '--';
+      }
+      if (subtitleEl) subtitleEl.textContent = 'No reference rates for this pair';
+      if (chartWrapEl) chartWrapEl.innerHTML = `<div class="panel-subtitle" style="padding:24px;">No reference rates are published for ${from} / ${to}.</div>`;
+      renderWatchlistTable();
+      return;
+    }
+    if (subtitleEl) {
+      subtitleEl.textContent = series.interval === 'business-day'
+        ? `ECB reference rates, last ${series.count} business days (${series.startDate} to ${series.endDate}) · Hover for crosshair`
+        : `U.S. Treasury quarter-end rates, ${series.count} quarters (${series.startDate} to ${series.endDate}) · Hover for crosshair`;
+    }
 
     // Render KPI Cards
     const latestRateEl = document.getElementById('kpi-latest-rate');
@@ -933,7 +635,7 @@
         <div class="chart-tooltip-date">${pt.date} (${getDayOfWeekName(pt.date)})</div>
         <div class="chart-tooltip-rate">${pt.rate.toFixed(5)}</div>
         <div class="chart-tooltip-diff" style="color:${isPos ? '#10B981' : '#F43F5E'}">
-          ${isPos ? '+' : ''}${diffFromStart.toFixed(2)}% vs day 1
+          ${isPos ? '+' : ''}${diffFromStart.toFixed(2)}% vs first point
         </div>
       `;
     }
@@ -957,7 +659,13 @@
     let items = state.currencies
       .filter(c => c.code !== base)
       .map(c => {
-        const series = engine.rateSeries(base, c.code);
+        let series = null;
+        try {
+          series = engine.rateSeries(base, c.code);
+        } catch {
+          // unknown pair: left out below
+        }
+        if (!series) return null;
         return {
           code: c.code,
           name: c.name,
@@ -969,7 +677,8 @@
           min: series.min,
           max: series.max
         };
-      });
+      })
+      .filter(Boolean);
 
     if (query) {
       items = items.filter(it => it.code.toLowerCase().includes(query) || it.name.toLowerCase().includes(query));
@@ -1035,7 +744,8 @@
     const from = fromSel?.value || 'EUR';
     const to = toSel?.value || 'USD';
     const date = dateInput?.value || state.latestDate;
-    const decimals = parseInt(decimalsSel?.value, 10) || 4;
+    const parsedDecimals = parseInt(decimalsSel?.value, 10);
+    const decimals = Number.isInteger(parsedDecimals) ? parsedDecimals : 4;
     const roundingMode = roundingSel?.value || 'half-even';
 
     state.convertAmount = amount;
@@ -1045,11 +755,17 @@
     state.convertDecimals = decimals;
     state.convertRounding = roundingMode;
 
-    const res = engine.convert(amount, from, to, {
-      date,
-      decimals,
-      roundingMode
-    });
+    const resBoxEl = document.getElementById('converter-result-box');
+    const auditCardEl = document.getElementById('converter-audit-trail');
+    let res;
+    try {
+      res = engine.convert(amount, from, to, { date, decimals, roundingMode });
+    } catch (err) {
+      if (resBoxEl) resBoxEl.innerHTML = `<div class="result-from">No conversion</div><div class="result-rate-line"><span>${escapeHtml(err.message)}</span></div>`;
+      if (auditCardEl) auditCardEl.innerHTML = '';
+      return;
+    }
+    const quarterlyRate = res.source === SOURCE_TREASURY;
 
     // Update Result Box
     const resBox = document.getElementById('converter-result-box');
@@ -1080,20 +796,25 @@
       const isSame = from === to;
       const isDirectBase = from === 'EUR' || to === 'EUR';
 
-      let step1Desc = `Date input <code>${res.requestedDate}</code> checked against TARGET2 ECB calendar.`;
-      if (res.fallbackDays > 0) {
-        step1Desc += ` Non-trading day detected (${res.reason}). Successfully stepped backward ${res.fallbackDays} day(s) to effective trading day <code>${res.effectiveRateDate}</code>.`;
+      let step1Desc;
+      if (quarterlyRate) {
+        step1Desc = `At least one of the two currencies is not an ECB reference currency. Both legs are taken from the same U.S. Treasury quarter end: <code>${res.effectiveRateDate}</code>, ${res.fallbackDays} day(s) before <code>${res.requestedDate}</code>. A quarter-end rate is used for at most 120 days.`;
+      } else if (res.fallbackDays > 0) {
+        step1Desc = `The ECB published no reference rates on <code>${res.requestedDate}</code> (${res.reason}). The rates of the last business day before it apply: <code>${res.effectiveRateDate}</code>, ${res.fallbackDays} day(s) back.`;
       } else {
-        step1Desc += ` Verified official active business trading day <code>${res.effectiveRateDate}</code>.`;
+        step1Desc = `<code>${res.effectiveRateDate}</code> is an ECB business day with published reference rates.`;
+      }
+      if (res.pegged.length) {
+        step1Desc += ` ${res.pegged.join(', ')}: derived from the statutory peg to its anchor currency.`;
       }
 
       let step2Math = '';
       if (isSame) {
         step2Math = `From and To currencies are identical (${from} == ${to}). Rate is unity (1.000000).`;
       } else if (from === 'EUR') {
-        step2Math = `Direct Base Quote: 1 EUR = ${res.rate} ${to} (from ECB daily fixing)`;
+        step2Math = `Direct Base Quote: 1 EUR = ${res.numStr} ${to}`;
       } else if (to === 'EUR') {
-        step2Math = `Inverse Base Quote: 1 ${from} = 1 / ${res.inverseRate} EUR`;
+        step2Math = `Inverse Base Quote: 1 ${from} = 1 / ${res.denStr} EUR`;
       } else {
         step2Math = `Cross Rate Formula = Rate(EUR &rarr; ${to}) / Rate(EUR &rarr; ${from})<br>` +
                     `= ${res.numStr} / ${res.denStr} = <strong>${res.rate.toFixed(decimals)}</strong>`;
@@ -1101,7 +822,7 @@
 
       let step3Math = `Using arbitrary-precision integer scaling: (Amount &times; Numerator) / Denominator.<br>` +
                       `Rounding applied: <code>${roundingMode}</code> to <strong>${decimals} decimal places</strong>.<br>` +
-                      `Banker's unbiased tie-breaking ensures strict financial audit compliance.`;
+                      `The amount is multiplied before the single division, so no intermediate rounding occurs.`;
 
       auditCard.innerHTML = `
         <div class="panel-title" style="margin-bottom:12px;">
@@ -1112,7 +833,7 @@
         <div class="audit-step">
           <div class="step-num">1</div>
           <div class="step-content">
-            <div class="step-title">TARGET2 Calendar Backward Resolution</div>
+            <div class="step-title">Rate Date</div>
             <div style="font-size:12px; color:var(--text-secondary);">${step1Desc}</div>
           </div>
         </div>
@@ -1138,7 +859,10 @@
           <div class="step-content">
             <div class="step-title">Source Attribution & Legal Notice</div>
             <div style="font-size:11px; color:var(--text-muted); font-family:var(--font-mono);">
-              Source: European Central Bank (ECB Euro Foreign Exchange Reference Rates). Free reuse with attribution under ECB Copyright.
+              Source: ${quarterlyRate
+                ? 'U.S. Department of the Treasury, Bureau of the Fiscal Service: Treasury Reporting Rates of Exchange (public domain).'
+                : 'European Central Bank: Euro foreign exchange reference rates. Free reuse with attribution.'}
+              Reference rates for information only, not transaction rates.
             </div>
           </div>
         </div>
@@ -1157,37 +881,48 @@
     const list = state.macroList;
     if (!list || list.length === 0) return;
 
-    const totalGdp = list.reduce((sum, c) => sum + (c.gdpUsd || 0), 0);
-    const avgCpi = list.reduce((sum, c) => sum + (c.cpiInflationAnnual?.['2024'] || 0), 0) / list.length;
-
-    const sortedByCpi = [...list].sort((a, b) => (b.cpiInflationAnnual?.['2024'] || 0) - (a.cpiInflationAnnual?.['2024'] || 0));
-    const highestCpi = sortedByCpi[0];
-    const lowestCpi = sortedByCpi[sortedByCpi.length - 1];
+    // Aggregates such as "World" or "Euro area" contain the countries: they are counted separately
+    const countries = list.filter(c => !c.aggregate);
+    const totalGdp = countries.reduce((sum, c) => sum + (c.gdpUsd || 0), 0);
+    const yearCounts = new Map();
+    for (const c of countries) {
+      if (c.latestCpiPct !== null) yearCounts.set(c.latestYear, (yearCounts.get(c.latestYear) || 0) + 1);
+    }
+    const cpiYear = [...yearCounts.entries()].sort((a, b) => b[1] - a[1] || b[0] - a[0])[0]?.[0];
+    const withCpi = countries
+      .filter(c => c.latestCpiPct !== null && c.latestYear === cpiYear)
+      .sort((a, b) => b.latestCpiPct - a.latestCpiPct);
+    if (withCpi.length === 0) return;
+    const mid = Math.floor(withCpi.length / 2);
+    const medianCpi = withCpi.length % 2 ? withCpi[mid].latestCpiPct : (withCpi[mid - 1].latestCpiPct + withCpi[mid].latestCpiPct) / 2;
+    const highestCpi = withCpi[0];
+    const lowestCpi = withCpi[withCpi.length - 1];
+    const signed = (v) => `${v > 0 ? '+' : ''}${v.toFixed(1)}%`;
 
     const kpiWrap = document.getElementById('macro-kpis-wrap');
     if (kpiWrap) {
       kpiWrap.innerHTML = `
         <div class="kpi-card">
-          <div class="kpi-label">Sovereign Nations</div>
-          <div class="kpi-value">${list.length} Countries</div>
-          <div class="kpi-sub">World Bank Indicators v2</div>
+          <div class="kpi-label">Coverage</div>
+          <div class="kpi-value">${countries.length} Countries</div>
+          <div class="kpi-sub">plus ${list.length - countries.length} regional and income aggregates</div>
         </div>
         <div class="kpi-card">
-          <div class="kpi-label">Combined Tracked GDP</div>
+          <div class="kpi-label">Combined GDP of the Countries</div>
           <div class="kpi-value num">$${(totalGdp / 1e12).toFixed(2)} Trillion</div>
-          <div class="kpi-sub">Global Economic Scope</div>
+          <div class="kpi-sub">Current USD, latest year per country</div>
         </div>
         <div class="kpi-card">
-          <div class="kpi-label">Average 2024 Inflation</div>
-          <div class="kpi-value num ${avgCpi > 4 ? 'badge-amber' : 'badge-emerald'}">${avgCpi.toFixed(2)}%</div>
-          <div class="kpi-sub">Annual CPI Rate</div>
+          <div class="kpi-label">Median ${cpiYear} Inflation</div>
+          <div class="kpi-value num ${medianCpi > 4 ? 'badge-amber' : 'badge-emerald'}">${medianCpi.toFixed(2)}%</div>
+          <div class="kpi-sub">Annual CPI rate, ${withCpi.length} countries</div>
         </div>
         <div class="kpi-card">
-          <div class="kpi-label">Highest 2024 Inflation</div>
+          <div class="kpi-label">Highest ${cpiYear} Inflation</div>
           <div class="kpi-value num badge-rose" style="font-size:18px;">
-            ${highestCpi.name} (+${highestCpi.cpiInflationAnnual['2024'].toFixed(1)}%)
+            ${highestCpi.name} (${signed(highestCpi.latestCpiPct)})
           </div>
-          <div class="kpi-sub">Lowest: ${lowestCpi.name} (${lowestCpi.cpiInflationAnnual['2024'].toFixed(1)}%)</div>
+          <div class="kpi-sub">Lowest: ${lowestCpi.name} (${signed(lowestCpi.latestCpiPct)})</div>
         </div>
       `;
     }
@@ -1201,17 +936,39 @@
 
     const amount = parseFloat(amountInput?.value) || 1000;
     const countryIso2 = countrySel?.value || 'US';
-    const fromYear = parseInt(fromYearSel?.value, 10) || 2015;
-    const toYear = parseInt(toYearSel?.value, 10) || 2024;
-
-    state.cpiAmount = amount;
-    state.cpiCountry = countryIso2;
-    state.cpiFromYear = fromYear;
-    state.cpiToYear = toYear;
-
-    const res = engine.inflationAdjust(amount, countryIso2, fromYear, toYear);
-
     const displayEl = document.getElementById('cpi-result-display');
+    const chartWrap = document.getElementById('cpi-chart-wrap');
+
+    let res;
+    let snapshot;
+    try {
+      snapshot = engine.macroSnapshot(countryIso2);
+      // The year lists follow the country: every economy has its own CPI coverage
+      if (state.cpiCountry !== countryIso2 || !fromYearSel?.options.length) {
+        const years = Object.keys(snapshot.cpiInflationAnnual || {}).map(Number).sort((a, b) => a - b);
+        const options = years.map(y => `<option value="${y}">${y}</option>`).join('');
+        if (fromYearSel) fromYearSel.innerHTML = options;
+        if (toYearSel) toYearSel.innerHTML = options;
+        if (years.length) {
+          const last = years[years.length - 1];
+          if (toYearSel) toYearSel.value = String(last);
+          if (fromYearSel) fromYearSel.value = String(Math.max(years[0], last - CPI_CHART_YEARS));
+        }
+      }
+      state.cpiCountry = countryIso2;
+      const fromYear = parseInt(fromYearSel?.value, 10);
+      const toYear = parseInt(toYearSel?.value, 10);
+      state.cpiAmount = amount;
+      state.cpiFromYear = fromYear;
+      state.cpiToYear = toYear;
+      res = engine.inflationAdjust(amount, countryIso2, fromYear, toYear);
+    } catch (err) {
+      if (displayEl) displayEl.innerHTML = `<div style="font-size:12px; color:var(--text-muted); font-family:var(--font-mono);">${escapeHtml(err.message)}</div>`;
+      if (chartWrap) chartWrap.innerHTML = '';
+      return;
+    }
+    const unit = res.currency || '';
+
     if (displayEl) {
       const isPos = res.cumulativeInflationPct >= 0;
       displayEl.innerHTML = `
@@ -1219,7 +976,7 @@
           Purchasing Power Equivalence in ${res.countryName} (${res.country}):
         </div>
         <div style="font-size:24px; font-weight:800; color:var(--color-cyan); font-family:var(--font-mono);">
-          ${amount.toLocaleString()} ${res.currency} (${res.fromYear}) &equals; ${res.adjustedAmount.toLocaleString()} ${res.currency} (${res.toYear})
+          ${amount.toLocaleString()} ${unit} (${res.fromYear}) &equals; ${res.adjustedAmount.toLocaleString()} ${unit} (${res.toYear})
         </div>
         <div style="display:flex; gap:12px; flex-wrap:wrap; font-size:12px; font-family:var(--font-mono); margin-top:4px;">
           <span>Cumulative Inflation: <strong class="${isPos ? 'badge-amber' : 'badge-emerald'}">${isPos ? '+' : ''}${res.cumulativeInflationPct.toFixed(2)}%</strong></span>
@@ -1229,10 +986,11 @@
       `;
     }
 
-    // Chart
-    const chartWrap = document.getElementById('cpi-chart-wrap');
+    // Chart: the most recent years of the series
     if (chartWrap) {
-      chartWrap.innerHTML = createCpiBarChartSvg(res.allRates, res.countryName);
+      const all = snapshot.cpiInflationAnnual || {};
+      const recent = Object.fromEntries(Object.keys(all).sort().slice(-CPI_CHART_YEARS).map(y => [y, all[y]]));
+      chartWrap.innerHTML = createCpiBarChartSvg(recent, res.countryName);
     }
   }
 
@@ -1244,12 +1002,18 @@
     const region = state.macroRegion;
 
     let items = state.macroList.filter(item => {
-      if (region !== 'all' && item.region !== region) return false;
+      if (region === 'countries') {
+        if (item.aggregate) return false;
+      } else if (region === 'aggregates') {
+        if (!item.aggregate) return false;
+      } else if (region !== 'all' && item.region !== region) {
+        return false;
+      }
       if (search) {
         const match = item.name.toLowerCase().includes(search) ||
                       item.iso2.toLowerCase().includes(search) ||
                       item.iso3.toLowerCase().includes(search) ||
-                      item.currency.toLowerCase().includes(search);
+                      (item.currency || '').toLowerCase().includes(search);
         if (!match) return false;
       }
       return true;
@@ -1258,23 +1022,28 @@
     // Sort
     const { col, asc } = state.macroSort;
     items.sort((a, b) => {
-      let va = col === 'cpi' ? a.cpiInflationAnnual?.['2024'] : a[col];
-      let vb = col === 'cpi' ? b.cpiInflationAnnual?.['2024'] : b[col];
+      const va = col === 'cpi' ? a.latestCpiPct : a[col];
+      const vb = col === 'cpi' ? b.latestCpiPct : b[col];
+      // Missing values always sort to the end, whatever the direction
+      const missingA = va === null || va === undefined;
+      const missingB = vb === null || vb === undefined;
+      if (missingA || missingB) return Number(missingA) - Number(missingB);
       if (typeof va === 'string') return asc ? va.localeCompare(vb) : vb.localeCompare(va);
-      return asc ? (va || 0) - (vb || 0) : (vb || 0) - (va || 0);
+      return asc ? va - vb : vb - va;
     });
 
     tbody.innerHTML = items.map(m => {
       const flag = iso2ToFlag(m.iso2);
-      const cpi2024 = m.cpiInflationAnnual?.['2024'];
-      const cpiColor = cpi2024 > 4 ? 'badge-rose' : cpi2024 > 2 ? 'badge-amber' : 'badge-emerald';
+      const cpi = m.latestCpiPct;
+      const cpiColor = cpi === null ? 'badge-muted' : cpi > 4 ? 'badge-rose' : cpi > 2 ? 'badge-amber' : 'badge-emerald';
+      const missing = '<span style="color:var(--text-muted);">n/a</span>';
 
-      const gdpFormatted = m.gdpUsd >= 1e12
-        ? `$${(m.gdpUsd / 1e12).toFixed(2)} T`
+      const gdpFormatted = m.gdpUsd === null ? missing
+        : m.gdpUsd >= 1e12 ? `$${(m.gdpUsd / 1e12).toFixed(2)} T`
         : `$${(m.gdpUsd / 1e9).toFixed(1)} B`;
 
-      const popFormatted = m.population >= 1e6
-        ? `${(m.population / 1e6).toFixed(1)} M`
+      const popFormatted = m.population === null ? missing
+        : m.population >= 1e6 ? `${(m.population / 1e6).toFixed(1)} M`
         : m.population.toLocaleString();
 
       return `
@@ -1284,18 +1053,18 @@
               <span class="currency-flag">${flag}</span>
               <div>
                 <div class="currency-code">${m.name}</div>
-                <div class="currency-name">${m.iso2} &middot; ${m.iso3}</div>
+                <div class="currency-name">${m.iso2} &middot; ${m.iso3}${m.aggregate ? ' &middot; aggregate' : ''}</div>
               </div>
             </div>
           </td>
           <td style="color:var(--text-secondary); font-size:11px;">${m.region}</td>
-          <td><span class="badge badge-muted">${m.currency}</span></td>
-          <td class="cell-num num align-right"><strong>${gdpFormatted}</strong></td>
-          <td class="cell-num num align-right">$${m.gdpPerCapitaUsd.toLocaleString()}</td>
-          <td class="cell-num num align-right">${popFormatted}</td>
+          <td>${m.currency ? `<span class="badge badge-muted">${m.currency}</span>` : ''}</td>
+          <td class="cell-num num align-right" title="${m.gdpYear ?? ''}"><strong>${gdpFormatted}</strong></td>
+          <td class="cell-num num align-right" title="${m.gdpYear ?? ''}">${m.gdpPerCapitaUsd === null ? missing : `$${m.gdpPerCapitaUsd.toLocaleString()}`}</td>
+          <td class="cell-num num align-right" title="${m.populationYear ?? ''}">${popFormatted}</td>
           <td class="cell-num num align-right">
             <span class="badge ${cpiColor}">
-              ${cpi2024 !== undefined ? `${cpi2024 > 0 ? '+' : ''}${cpi2024.toFixed(1)}%` : 'N/A'}
+              ${cpi !== null ? `${cpi > 0 ? '+' : ''}${cpi.toFixed(1)}% (${m.latestYear})` : 'n/a'}
             </span>
           </td>
         </tr>
@@ -1306,7 +1075,7 @@
       row.addEventListener('click', () => {
         const iso2 = row.getAttribute('data-iso2');
         const cpiSel = document.getElementById('cpi-country');
-        if (cpiSel) {
+        if (cpiSel && [...cpiSel.options].some(o => o.value === iso2)) {
           cpiSel.value = iso2;
           renderCpiCalculator();
           document.getElementById('cpi-calculator-panel')?.scrollIntoView({ behavior: 'smooth' });
@@ -1333,11 +1102,25 @@
   }
 
   // --- Data Initialization ---
+  // The dataset ships gzip-compressed. Some static servers decompress .gz on the way, so the
+  // first two bytes decide whether the browser still has to.
+  async function parseDatasetBytes(buffer) {
+    const bytes = new Uint8Array(buffer);
+    let text;
+    if (bytes[0] === 0x1f && bytes[1] === 0x8b) {
+      const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'));
+      text = await new Response(stream).text();
+    } else {
+      text = new TextDecoder().decode(bytes);
+    }
+    return JSON.parse(text);
+  }
+
   async function loadSeedData() {
     const candidateUrls = [
-      './data/seed.json',
-      '../data/seed.json',
-      '/data/seed.json'
+      './data/fx-world.json.gz',
+      '../data/fx-world.json.gz',
+      '../data/seed.json'
     ];
 
     let loadedData = null;
@@ -1347,7 +1130,7 @@
       try {
         const res = await fetch(url);
         if (res.ok) {
-          loadedData = await res.json();
+          loadedData = await parseDatasetBytes(await res.arrayBuffer());
           break;
         }
       } catch (err) {
@@ -1356,7 +1139,7 @@
     }
 
     if (!loadedData) {
-      console.warn('Could not auto-fetch seed.json. Showing fallback UI.', fetchError);
+      console.warn('Could not load the dataset. Showing fallback UI.', fetchError);
       showFallbackModal();
       return;
     }
@@ -1375,26 +1158,30 @@
     // Populate all currencies into CURRENCY_GROUPS.all
     CURRENCY_GROUPS.all.codes = state.currencies.map(c => c.code);
 
+    engine = createTerminalEngine(dataset);
+    state.meta = engine.meta;
     state.sortedDates = Object.keys(dataset.rates || {}).sort();
-    state.earliestDate = state.sortedDates[0];
-    state.latestDate = state.sortedDates[state.sortedDates.length - 1];
-
-    state.macroList = dataset.macro || [];
-    state.macroMap = new Map();
-    for (const m of state.macroList) {
-      state.macroMap.set(m.iso2.toUpperCase(), m);
-    }
-
-    engine = new FxEngine(dataset);
+    state.earliestDate = state.meta.earliestDate;
+    state.latestDate = state.meta.latestDate;
+    state.macroList = engine.listCountries();
 
     // Update Header Status Info
+    const meta = state.meta;
     const statusPill = document.getElementById('header-status-pill');
     if (statusPill) {
       statusPill.innerHTML = `
         <span class="live-pulse"></span>
-        <span>ECB TARGET2 &middot; ${state.currencies.length} Currencies &middot; ${state.sortedDates.length} Dates (${state.earliestDate} &rarr; ${state.latestDate})</span>
+        <span>${meta.currencyCount} Currencies &middot; ECB: ${meta.businessDays} business days (${meta.earliestDate} &rarr; ${meta.latestDate}) &middot; U.S. Treasury: ${meta.treasuryQuarters} quarters (to ${meta.latestQuarter})</span>
       `;
     }
+    const setText = (id, text) => {
+      const el = document.getElementById(id);
+      if (el) el.textContent = text;
+    };
+    setText('tab-badge-macro', `${meta.countryCount} Countries`);
+    setText('matrix-group-all', `All ${meta.currencyCount} Currencies`);
+    setText('watchlist-title', `${meta.currencyCount}-Currency Watchlist`);
+    setText('macro-table-title', `${meta.countryCount} Countries and ${meta.aggregateCount} Aggregates`);
 
     // Populate UI Dropdowns
     populateDropdowns();
@@ -1421,6 +1208,18 @@
       matrixDateInput.value = state.latestDate;
       matrixDateInput.min = state.earliestDate;
     }
+    // Example dates come from the dataset: the last Sunday and the last New Year's Day it covers
+    let sunday = state.latestDate;
+    while (getDayOfWeekName(sunday) !== 'Sun') sunday = stepBackDate(sunday, 1);
+    const newYear = `${state.latestDate.slice(0, 4)}-01-01`;
+    state.presets = { latest: state.latestDate, weekend: sunday, newYear };
+    const setLabel = (id, text) => {
+      const el = document.getElementById(id);
+      if (el) el.textContent = text;
+    };
+    setLabel('btn-preset-latest', `Latest (${state.latestDate})`);
+    setLabel('btn-preset-weekend', `Weekend (Sun ${sunday})`);
+    setLabel('btn-preset-newyear', `New Year's Day (${newYear})`);
 
     // 2. Sparkline Selectors
     const sparkFrom = document.getElementById('sparkline-from');
@@ -1458,19 +1257,25 @@
     // 4. CPI Calculator Selectors
     const cpiCountry = document.getElementById('cpi-country');
     if (cpiCountry) {
-      cpiCountry.innerHTML = state.macroList.map(m => {
-        const flag = iso2ToFlag(m.iso2);
-        return `<option value="${m.iso2}">${flag} ${m.name} (${m.currency})</option>`;
+      // Only economies with a CPI series can be calculated
+      cpiCountry.innerHTML = state.macroList.filter(m => m.latestCpiPct !== null).map(m => {
+        const flag = m.aggregate ? '🌐' : iso2ToFlag(m.iso2);
+        return `<option value="${m.iso2}">${flag} ${escapeHtml(m.name)}${m.currency ? ` (${m.currency})` : ''}</option>`;
       }).join('');
       cpiCountry.value = 'US';
+      state.cpiCountry = null;
     }
 
     // 5. Macro Region Selector
     const macroRegionSel = document.getElementById('macro-region-filter');
     if (macroRegionSel) {
-      const regions = [...new Set(state.macroList.map(m => m.region))].sort();
-      macroRegionSel.innerHTML = '<option value="all">All Regions</option>' +
-        regions.map(r => `<option value="${r}">${r}</option>`).join('');
+      const regions = [...new Set(state.macroList.filter(m => !m.aggregate).map(m => m.region))].sort();
+      macroRegionSel.innerHTML =
+        `<option value="countries">Countries (${state.meta.countryCount})</option>` +
+        `<option value="aggregates">Aggregates (${state.meta.aggregateCount})</option>` +
+        '<option value="all">Countries and Aggregates</option>' +
+        regions.map(r => `<option value="${escapeHtml(r)}">${escapeHtml(r)}</option>`).join('');
+      macroRegionSel.value = state.macroRegion;
     }
   }
 
@@ -1501,13 +1306,13 @@
       renderCrossMatrix();
     });
     document.getElementById('btn-preset-weekend')?.addEventListener('click', () => {
-      // 2026-03-29 is Sunday, falls back to 2026-03-27 Friday
-      if (matrixDateInput) matrixDateInput.value = '2026-03-29';
+      // a Sunday resolves to the Friday before it
+      if (matrixDateInput) matrixDateInput.value = state.presets.weekend;
       renderCrossMatrix();
     });
     document.getElementById('btn-preset-newyear')?.addEventListener('click', () => {
-      // 2026-01-01 is New Year's Day, falls back to 2025-12-31
-      if (matrixDateInput) matrixDateInput.value = '2026-01-01';
+      // New Year's Day is a TARGET closing day and resolves to the last business day of the old year
+      if (matrixDateInput) matrixDateInput.value = state.presets.newYear;
       renderCrossMatrix();
     });
 
@@ -1629,16 +1434,10 @@
     });
 
     function readFile(file) {
-      const reader = new FileReader();
-      reader.onload = (evt) => {
-        try {
-          const parsed = JSON.parse(evt.target.result);
-          initApplication(parsed);
-        } catch (err) {
-          alert('Failed to parse JSON file: ' + err.message);
-        }
-      };
-      reader.readAsText(file);
+      file.arrayBuffer()
+        .then(parseDatasetBytes)
+        .then(initApplication)
+        .catch((err) => alert('Could not read the dataset file: ' + err.message));
     }
   }
 

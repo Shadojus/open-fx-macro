@@ -1,7 +1,7 @@
 {
   "name": "@shadojus/open-fx-macro",
-  "version": "2.0.0",
-  "description": "Zero-dependency global central-bank & reference FX rates (167 ISO-4217 currencies: ECB, Open Exchange Rates, U.S. Treasury FiscalData), triangular EUR converter, and World Bank CPI macro indicators (241 economies, 1995-2025).",
+  "version": "3.0.0",
+  "description": "Zero-dependency reference FX rates for 164 ISO 4217 currencies (ECB daily, U.S. Treasury quarter-end, statutory pegs), exact EUR-triangulated converter, and World Bank GDP, population and CPI indicators for 193 countries and 48 aggregates (1995-2025).",
   "type": "module",
   "main": "./src/index.mjs",
   "types": "./src/index.d.ts",

@@ -6,7 +6,7 @@
   <!-- file: keeps the page usable when opened from disk; web pages can never load file: URLs. -->
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file:; style-src 'self' 'unsafe-inline' file:; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'">
   <title>Central-Bank FX Cross-Matrix & Sovereign Macro Terminal</title>
-  <meta name="description" content="Dark-Instrument Central-Bank FX Cross-Matrix, 90-Day Sparkline Terminal & Sovereign Inflation Calculator. Zero external dependencies.">
+  <meta name="description" content="FX cross matrix, rate history, exact converter and CPI purchasing power calculator on ECB, U.S. Treasury and World Bank reference data. No external dependencies.">
   <link rel="stylesheet" href="./styles.css">
 </head>
 <body>
@@ -28,7 +28,7 @@
               <span>OPEN-FX-MACRO</span>
               <span class="brand-tag">CENTRAL BANK TERMINAL</span>
             </div>
-            <div class="brand-sub">European Central Bank &middot; World Bank Indicators v2 &middot; TARGET2 Calendar</div>
+            <div class="brand-sub">European Central Bank &middot; U.S. Treasury &middot; World Bank Indicators</div>
           </div>
         </div>
 
@@ -56,8 +56,8 @@
 
         <button class="tab-btn" data-tab="sparkline">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
-          <span>02 // 90-DAY SPARKLINE TERMINAL</span>
-          <span class="tab-badge">64 Days</span>
+          <span>02 // RATE HISTORY</span>
+          <span class="tab-badge">90 Days</span>
         </button>
 
         <button class="tab-btn" data-tab="converter">
@@ -69,7 +69,7 @@
         <button class="tab-btn" data-tab="macro">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21.21 15.89A10 10 0 1 1 8 2.83"/><path d="M22 12A10 10 0 0 0 12 2v10z"/></svg>
           <span>04 // SOVEREIGN MACRO &amp; CPI</span>
-          <span class="tab-badge">241 Economies</span>
+          <span class="tab-badge" id="tab-badge-macro">Countries</span>
         </button>
       </div>
     </nav>
@@ -89,7 +89,7 @@
                 Central-Bank Foreign Exchange Cross-Rate Matrix
               </h2>
               <div class="panel-subtitle">
-                Interactive N&times;N cross-rate grid computed via exact triangular EUR reference rates. Row = Base currency, Column = Quote currency.
+                Cross rates computed exactly through the EUR reference rates. Row = base currency, column = quote currency.
               </div>
             </div>
 
@@ -101,7 +101,7 @@
                   <option value="europe">Eurozone &amp; Nordic (12)</option>
                   <option value="apac">Asia-Pacific (13)</option>
                   <option value="americas_mea">Americas &amp; MEA (9)</option>
-                  <option value="all">All 167 Currencies</option>
+                  <option value="all" id="matrix-group-all">All Currencies</option>
                 </select>
               </div>
 
@@ -114,18 +114,14 @@
 
           <div class="matrix-toolbar">
             <div class="matrix-presets">
-              <button class="btn btn-sm btn-primary" id="btn-preset-latest">Latest (2026-03-31)</button>
-              <button class="btn btn-sm" id="btn-preset-weekend" title="Test Sunday 2026-03-29 backward resolution to Friday 2026-03-27">
-                Weekend Test (Sun 2026-03-29 &rarr; Fri)
-              </button>
-              <button class="btn btn-sm" id="btn-preset-newyear" title="Test New Year's Day 2026-01-01 backward resolution to 2025-12-31">
-                New Year's Holiday (2026-01-01 &rarr; 2025-12-31)
-              </button>
+              <button class="btn btn-sm btn-primary" id="btn-preset-latest">Latest</button>
+              <button class="btn btn-sm" id="btn-preset-weekend" title="A Sunday resolves to the Friday before it">Weekend</button>
+              <button class="btn btn-sm" id="btn-preset-newyear" title="New Year's Day resolves to the last business day of the old year">New Year's Day</button>
             </div>
           </div>
 
           <div id="matrix-res-badge" class="resolution-banner direct">
-            <strong>TARGET2 Business Day:</strong> Rates effective for 2026-03-31 (0 fallback days)
+            Loading reference rates&hellip;
           </div>
 
           <div class="matrix-wrapper" id="matrix-table-wrap" style="margin-top:14px;">
@@ -173,7 +169,7 @@
           <div class="chart-header">
             <div>
               <h3 class="panel-title" id="chart-pair-title">EUR / USD &middot; Euro to US Dollar</h3>
-              <div class="panel-subtitle">TARGET2 ECB Reference Rate 64-Day Continuous Area Chart &middot; Hover for crosshair</div>
+              <div class="panel-subtitle" id="chart-pair-subtitle">Reference rate history &middot; Hover for crosshair</div>
             </div>
 
             <div class="toolbar">
@@ -206,9 +202,9 @@
             <div>
               <h3 class="panel-title">
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#38BDF8" stroke-width="2"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
-                Complete 33-Currency Sparkline Watchlist
+                <span id="watchlist-title">Currency Watchlist</span>
               </h3>
-              <div class="panel-subtitle">Click any currency row to inspect full historical trend chart</div>
+              <div class="panel-subtitle">Daily for ECB reference currencies, quarter ends for all others &middot; Click a row to chart it</div>
             </div>
 
             <div class="toolbar">
@@ -338,7 +334,7 @@
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#38BDF8" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M16 8h-6a2 2 0 1 0 0 4h4a2 2 0 1 1 0 4H8"/><line x1="12" y1="2" x2="12" y2="4"/><line x1="12" y1="20" x2="12" y2="22"/></svg>
                 Purchasing Power Calculator
               </h3>
-              <div class="panel-subtitle">Historical inflation compounding across 2015&ndash;2024 (World Bank Indicators)</div>
+              <div class="panel-subtitle">Compounds the annual CPI rates between two years (World Bank indicator FP.CPI.TOTL.ZG)</div>
             </div>
 
             <div class="form-group">
@@ -347,41 +343,19 @@
             </div>
 
             <div class="form-group">
-              <label class="form-label" for="cpi-country">Sovereign Country</label>
+              <label class="form-label" for="cpi-country">Country or Aggregate</label>
               <select class="select-input" id="cpi-country"></select>
             </div>
 
             <div style="display:grid; grid-template-columns: 1fr 1fr; gap:12px;">
               <div class="form-group">
                 <label class="form-label" for="cpi-from-year">From Year</label>
-                <select class="select-input" id="cpi-from-year">
-                  <option value="2015" selected>2015</option>
-                  <option value="2016">2016</option>
-                  <option value="2017">2017</option>
-                  <option value="2018">2018</option>
-                  <option value="2019">2019</option>
-                  <option value="2020">2020</option>
-                  <option value="2021">2021</option>
-                  <option value="2022">2022</option>
-                  <option value="2023">2023</option>
-                  <option value="2024">2024</option>
-                </select>
+                <select class="select-input" id="cpi-from-year"></select>
               </div>
 
               <div class="form-group">
                 <label class="form-label" for="cpi-to-year">To Year</label>
-                <select class="select-input" id="cpi-to-year">
-                  <option value="2015">2015</option>
-                  <option value="2016">2016</option>
-                  <option value="2017">2017</option>
-                  <option value="2018">2018</option>
-                  <option value="2019">2019</option>
-                  <option value="2020">2020</option>
-                  <option value="2021">2021</option>
-                  <option value="2022">2022</option>
-                  <option value="2023">2023</option>
-                  <option value="2024" selected>2024</option>
-                </select>
+                <select class="select-input" id="cpi-to-year"></select>
               </div>
             </div>
 
@@ -393,10 +367,10 @@
           <div class="inflation-chart-card">
             <div>
               <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">
-                <h4 class="panel-title" style="font-size:13px;">10-Year Annual CPI Inflation Rate History (2015&ndash;2024)</h4>
+                <h4 class="panel-title" style="font-size:13px;">Annual CPI Inflation, Last 10 Years</h4>
                 <span class="badge badge-cyan" style="font-size:10px;">FP.CPI.TOTL.ZG</span>
               </div>
-              <div class="panel-subtitle">Annual consumer price index percentage change with 2.0% central bank target</div>
+              <div class="panel-subtitle">Annual change of the consumer price index; the dashed line marks 2.0%, a common central bank target</div>
             </div>
 
             <div id="cpi-chart-wrap" style="margin-top:12px;">
@@ -406,20 +380,20 @@
 
         </div>
 
-        <!-- 62 Sovereign Macro Table -->
+        <!-- Macro Table -->
         <div class="macro-table-container">
           <div class="panel-header">
             <div>
               <h3 class="panel-title">
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#38BDF8" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
-                62 Sovereign Macro Profiles &amp; Indicators
+                <span id="macro-table-title">Macro Profiles &amp; Indicators</span>
               </h3>
-              <div class="panel-subtitle">Click any sovereign nation row to load into Purchasing Power Calculator</div>
+              <div class="panel-subtitle">Click a row to load it into the Purchasing Power Calculator &middot; Hover a value for its year</div>
             </div>
 
             <div class="toolbar">
               <select class="select-input" id="macro-region-filter">
-                <option value="all">All Regions</option>
+                <option value="countries">Countries</option>
               </select>
               <input type="text" class="text-input" id="macro-search" placeholder="Filter by country, ISO, or currency..." style="width:260px;">
             </div>
@@ -429,13 +403,13 @@
             <table class="macro-table">
               <thead>
                 <tr>
-                  <th data-macro-sort="name">Sovereign Country</th>
+                  <th data-macro-sort="name">Economy</th>
                   <th data-macro-sort="region">Region</th>
                   <th data-macro-sort="currency">Currency</th>
                   <th class="align-right" data-macro-sort="gdpUsd">Nominal GDP (USD)</th>
                   <th class="align-right" data-macro-sort="gdpPerCapitaUsd">GDP / Capita</th>
                   <th class="align-right" data-macro-sort="population">Population</th>
-                  <th class="align-right" data-macro-sort="cpi">2024 CPI Inflation</th>
+                  <th class="align-right" data-macro-sort="cpi">Latest CPI Inflation</th>
                 </tr>
               </thead>
               <tbody id="macro-tbody">
@@ -454,8 +428,10 @@
       <div class="footer-inner">
         <div>
           <span>OPEN-FX-MACRO TERMINAL</span> &middot;
-          <span>European Central Bank Reference Rates (ecb-eurofxref-hist-90d)</span> &middot;
-          <span>World Bank Open Indicators v2</span>
+          <span>ECB euro foreign exchange reference rates</span> &middot;
+          <span>U.S. Treasury Reporting Rates of Exchange</span> &middot;
+          <span>World Bank Indicators (CC BY 4.0)</span> &middot;
+          <span>Reference rates for information only</span>
         </div>
         <div class="footer-links">
           <span class="badge badge-emerald">ZERO DEPENDENCIES</span>
@@ -463,6 +439,7 @@
           <a class="footer-link" href="https://open-fx-macro.shadojus.com" target="_blank" rel="noopener noreferrer">Live Instrument</a>
           <a class="footer-link" href="https://shadojus.com/open" target="_blank" rel="noopener noreferrer">shadojus.com/open</a>
           <a class="footer-link" href="https://www.ecb.europa.eu/stats/eurofxref/" target="_blank" rel="noopener noreferrer">ECB FX Reference</a>
+          <a class="footer-link" href="https://fiscaldata.treasury.gov/datasets/treasury-reporting-rates-exchange/" target="_blank" rel="noopener noreferrer">U.S. Treasury Rates</a>
           <a class="footer-link" href="https://data.worldbank.org/" target="_blank" rel="noopener noreferrer">World Bank Data</a>
         </div>
       </div>
@@ -476,11 +453,11 @@
           Direct File Access Detected
         </div>
         <div class="modal-body">
-          Browsers restrict <code>fetch()</code> requests when opening web pages via the <code>file:///</code> protocol.
-          To launch the interactive terminal offline, you can drop <code>seed.json</code> here, or run a local static server (e.g. <code>npx serve docs</code> or <code>python -m http.server</code>).
+          Browsers block <code>fetch()</code> for pages opened via the <code>file:///</code> protocol.
+          To use the terminal offline, drop <code>data/fx-world.json.gz</code> or <code>data/seed.json</code> from the repository here, or run a local static server (e.g. <code>python -m http.server</code> in <code>docs</code>).
           <div class="dropzone" id="modal-dropzone">
-            <div>Click to select or Drag &amp; Drop <code>seed.json</code> here</div>
-            <input type="file" id="modal-file-input" accept=".json" style="display:none;">
+            <div>Click to select or drag &amp; drop the dataset file here</div>
+            <input type="file" id="modal-file-input" accept=".json,.gz" style="display:none;">
           </div>
         </div>
         <div style="text-align:right;">
@@ -491,6 +468,7 @@
 
   </div>
 
+  <script src="./engine.js"></script>
   <script src="./app.js"></script>
 </body>
 </html>

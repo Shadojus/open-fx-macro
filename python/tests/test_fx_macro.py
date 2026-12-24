@@ -23,6 +23,7 @@ from shadojus_fx_macro import (
     get_rates,
     inflation_adjust,
     is_allowed_source_url,
+    get_dataset_meta,
     list_countries,
     list_currencies,
     macro_snapshot,
@@ -56,7 +57,7 @@ class TestEcbXmlParsing(unittest.TestCase):
         self.assertIsInstance(feed, ParsedFxFeed)
         self.assertEqual(feed.base_currency, "EUR")
         self.assertEqual(feed.baseCurrency, "EUR")
-        self.assertEqual(feed.source, "ecb-eurofxref-daily")
+        self.assertEqual(feed.source, "ecb-eurofxref")
         self.assertEqual(feed.dates, ["2026-03-31"])
         self.assertIn("2026-03-31", feed.rates)
         day_rates = feed.rates["2026-03-31"]
@@ -84,7 +85,7 @@ class TestEcbXmlParsing(unittest.TestCase):
     </Cube>
 </gesmes:Envelope>"""
         feed = parse_ecb_xml(xml)
-        self.assertEqual(feed.source, "ecb-eurofxref-hist-90d")
+        self.assertEqual(feed.source, "ecb-eurofxref")
         self.assertEqual(feed.dates, ["2026-03-27", "2026-03-30", "2026-03-31"])
         self.assertEqual(len(feed.rates), 3)
         self.assertEqual(feed.rates["2026-03-30"]["USD"], 1.0798)
@@ -111,7 +112,6 @@ class TestSsrfAllowlistRejection(unittest.TestCase):
     def test_allowlisted_urls_accepted(self) -> None:
         urls = [
             "https://www.ecb.europa.eu/stats/eurofxref/eurofxref-daily.xml",
-            "https://open.er-api.com/v6/latest/EUR",
             "https://api.fiscaldata.treasury.gov/services/api/fiscal_service/v1/accounting/od/rates_of_exchange",
             "https://api.frankfurter.app/latest",
             "https://api.frankfurter.dev/v1/latest",
@@ -200,24 +200,23 @@ class TestTriangularCrossRates(unittest.TestCase):
     """Test Decimal-based audit-grade triangular cross-currency conversions through EUR."""
 
     def test_direct_eur_to_usd(self) -> None:
-        # On 2026-03-31: USD rate is 1.0821
+        # ECB reference rate of 2026-03-31: 1 EUR = 1.1498 USD
         res = resolve_rate("EUR", "USD", date="2026-03-31")
-        self.assertEqual(res.rate, 1.0821)
-        self.assertAlmostEqual(res.inverse_rate, round(1 / 1.0821, 6), places=6)
+        self.assertEqual(res.rate, 1.1498)
+        self.assertAlmostEqual(res.inverse_rate, round(1 / 1.1498, 6), places=6)
         self.assertIsNone(res.triangulated_via)
         self.assertEqual(res.effective_rate_date, "2026-03-31")
 
     def test_inverse_usd_to_eur(self) -> None:
         res = resolve_rate("USD", "EUR", date="2026-03-31")
-        self.assertAlmostEqual(res.rate, round(1 / 1.0821, 6), places=6)
-        self.assertEqual(res.inverse_rate, 1.0821)
+        self.assertAlmostEqual(res.rate, round(1 / 1.1498, 6), places=6)
+        self.assertEqual(res.inverse_rate, 1.1498)
         self.assertIsNone(res.triangulated_via)
 
     def test_cross_rate_usd_to_jpy_triangulated(self) -> None:
-        # On 2026-03-31: 1 EUR = 1.0821 USD, 1 EUR = 164.71 JPY
-        # Cross rate USD -> JPY = 164.71 / 1.0821 = 152.213288975...
+        # ECB reference rates of 2026-03-31: 1 EUR = 1.1498 USD, 1 EUR = 183.39 JPY
         res = resolve_rate("USD", "JPY", date="2026-03-31")
-        expected_rate = round(164.71 / 1.0821, 6)
+        expected_rate = round(183.39 / 1.1498, 6)
         self.assertEqual(res.rate, expected_rate)
         self.assertEqual(res.triangulated_via, "EUR")
 
@@ -237,8 +236,8 @@ class TestTriangularCrossRates(unittest.TestCase):
     def test_audit_grade_conversion_precision(self) -> None:
         # 10,000 USD to JPY on 2026-03-31
         conv = convert(10000, "USD", "JPY", date="2026-03-31", decimals=2)
-        # 10000 * 164.71 / 1.0821 = 1522132.88975... -> 1522132.89
-        self.assertEqual(conv.converted, 1522132.89)
+        # 10000 * 183.39 / 1.1498 = 1594973.03879... -> 1594973.04
+        self.assertEqual(conv.converted, 1594973.04)
         self.assertEqual(conv.decimals, 2)
         self.assertEqual(conv.rounding_mode, "half-even")
         self.assertIsInstance(conv.amount_decimal, Decimal)
@@ -254,7 +253,7 @@ class TestWeekendHolidayBackwardResolution(unittest.TestCase):
         self.assertEqual(res.requested_date, "2026-01-01")
         self.assertEqual(res.effective_rate_date, "2025-12-31")
         self.assertEqual(res.fallback_days, 1)
-        self.assertEqual(res.rate, 1.0979)
+        self.assertEqual(res.rate, 1.175)
 
     def test_weekend_sunday_resolution(self) -> None:
         # 2026-03-29 is Sunday -> resolves to 2026-03-27 Friday (2 days fallback)
@@ -262,7 +261,7 @@ class TestWeekendHolidayBackwardResolution(unittest.TestCase):
         self.assertEqual(res.requested_date, "2026-03-29")
         self.assertEqual(res.effective_rate_date, "2026-03-27")
         self.assertEqual(res.fallback_days, 2)
-        self.assertEqual(res.rate, 1.0826)
+        self.assertEqual(res.rate, 1.1517)
 
     def test_weekend_saturday_resolution(self) -> None:
         # 2026-03-28 is Saturday -> resolves to 2026-03-27 Friday (1 day fallback)
@@ -279,7 +278,7 @@ class TestWeekendHolidayBackwardResolution(unittest.TestCase):
 
     def test_date_preceding_earliest_raises_error(self) -> None:
         with self.assertRaises(ValueError) as ctx:
-            resolve_rate("EUR", "USD", date="2025-12-30")
+            resolve_rate("EUR", "USD", date="2020-01-02")
         self.assertIn("precedes earliest available rate date", str(ctx.exception))
 
     def test_exceeding_max_fallback_days_raises_error(self) -> None:
@@ -346,7 +345,7 @@ class TestMacroSnapshot(unittest.TestCase):
         self.assertEqual(snap.iso3, "USA")
         self.assertEqual(snap.currency, "USD")
         self.assertEqual(snap.latest_year, 2024)
-        self.assertEqual(snap.latest_cpi_pct, 2.9)
+        self.assertEqual(snap.latest_cpi_pct, 2.95)
         self.assertGreater(snap.gdp_usd, 0)
 
     def test_lookup_by_iso3(self) -> None:
@@ -418,7 +417,7 @@ class TestEngineAndLists(unittest.TestCase):
 
     def test_list_currencies_and_countries(self) -> None:
         currencies = list_currencies()
-        self.assertGreaterEqual(len(currencies), 165)
+        self.assertGreaterEqual(len(currencies), 160)
         codes = {c["code"] for c in currencies}
         self.assertIn("EUR", codes)
         self.assertIn("USD", codes)
@@ -437,19 +436,61 @@ class TestEngineAndLists(unittest.TestCase):
         self.assertIn("EU", iso2_set)
 
     def test_global_non_ecb_conversion_and_treasury_series(self) -> None:
-        spot = convert(100, "EUR", "NGN", decimals=2)
-        self.assertGreater(spot.converted, 10000)
-        self.assertEqual(spot.source, "open.er-api.com")
+        meta = get_dataset_meta()
+        latest = convert(100, "EUR", "NGN", decimals=2)
+        self.assertGreater(latest.converted, 10000)
+        self.assertEqual(latest.source, "us-treasury-fiscaldata")
+        self.assertEqual(latest.effective_rate_date, meta["latestQuarter"])
 
         hist = convert(100, "EUR", "EGP", date="2025-08-10", decimals=2)
         self.assertEqual(hist.effective_rate_date, "2025-06-30")
+        self.assertEqual(hist.fallback_days, 41)
         self.assertEqual(hist.source, "us-treasury-fiscaldata")
         self.assertGreater(hist.converted, 1000)
 
         ser = rate_series("EUR", "AED")
         self.assertGreaterEqual(ser.count, 15)
-        self.assertEqual(ser.source, "us-treasury-fiscaldata + open.er-api")
+        self.assertEqual(ser.source, "us-treasury-fiscaldata")
+        self.assertEqual(ser["interval"], "quarter-end")
 
+        # A quarterly rate is not stretched over more than 120 days
+        with self.assertRaises(ValueError):
+            resolve_rate("USD", "NGN", date="2031-01-01")
+        with self.assertRaises(ValueError):
+            resolve_rate("EUR", "ZWL")
+
+        table = get_rates()
+        self.assertGreaterEqual(table["count"], 155)
+        self.assertEqual(table["rateDates"]["NGN"], meta["latestQuarter"])
+        self.assertNotIn("USD", table["rateDates"])
+
+    def test_statutory_pegs_and_macro_corrections(self) -> None:
+        fkp = resolve_rate("FKP", "GBP", date="2026-03-27")
+        self.assertEqual(fkp.rate, 1.0)
+        self.assertEqual(fkp["pegged"], ["FKP"])
+        self.assertEqual(resolve_rate("EUR", "XPF").rate, 119.33174)
+        self.assertEqual(resolve_rate("EUR", "BGN").rate, 1.95583)
+        self.assertEqual(resolve_rate("HKD", "MOP", date="2026-03-27").rate, 1.03)
+        self.assertEqual(resolve_rate("EUR", "USD")["pegged"], [])
+
+        for iso2, currency in {"AR": "ARS", "VN": "VND", "KE": "KES", "BG": "EUR", "EC": "USD"}.items():
+            self.assertEqual(macro_snapshot(iso2).currency, currency)
+        self.assertTrue(macro_snapshot("World").aggregate)
+        self.assertEqual(macro_snapshot("TV").latest_cpi_pct, 0.5)
+        for c in list_countries():
+            self.assertNotEqual(c["gdpUsd"], 0, c["iso2"])
+
+    def test_version_matches_pyproject(self) -> None:
+        import shadojus_fx_macro
+
+        pyproject = (Path(__file__).resolve().parents[1] / "pyproject.toml").read_text(encoding="utf-8")
+        self.assertIn(f'version = "{shadojus_fx_macro.__version__}"', pyproject)
+
+        inf_de = inflation_adjust(1000.0, "DE", from_year=1995, to_year=2025, decimals=2)
+        self.assertGreater(inf_de.adjusted_amount, 1500.0)
+        self.assertEqual(len(inf_de.annual_rates), 30)
+
+    def test_long_inflation_span(self) -> None:
         inf_de = inflation_adjust(1000.0, "DE", from_year=1995, to_year=2025, decimals=2)
         self.assertGreater(inf_de.adjusted_amount, 1500.0)
         self.assertEqual(len(inf_de.annual_rates), 30)

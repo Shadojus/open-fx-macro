@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import zlib from 'node:zlib';
 import { spawnSync } from 'node:child_process';
 import { resolve, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -19,7 +20,6 @@ import {
   isAllowedSourceUrl,
   parseEcbXml,
   parseFrankfurterJson,
-  parseOpenErJson,
   parseUsTreasuryJson,
   parseBundesbankSdmx,
   parseSnbRates,
@@ -27,25 +27,64 @@ import {
   fetchAllowedText,
   fetchEcbDaily,
   fetchWorldBankIndicator,
-  clearLiveCache
+  clearLiveCache,
+  createFxEngine,
+  isQuarterEnd,
+  STATUTORY_ANCHOR_PEGS
 } from '../src/index.mjs';
 import { createServer, clientIpFrom, normalizeClientIp, RateLimiter } from '../src/server.mjs';
 import { runCli } from '../src/cli.mjs';
 import { handleMcpRequest, MCP_PROTOCOL_VERSION } from '../src/mcp.mjs';
-import { buildDatabase } from '../tools/build-data.mjs';
+import { buildDatabase, stringifySeed, browserEngineSource } from '../tools/build-data.mjs';
 
 const ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)));
 
-test('dataset metadata and coverage meet spec (165+ currencies, 215+ economies)', () => {
+test('dataset metadata and coverage: 160+ currencies, 190+ countries, daily layer as long as the quarterly one', () => {
   const meta = getDatasetMeta();
   assert.equal(meta.baseCurrency, 'EUR');
-  assert.ok(meta.currencyCount >= 165, `expected >= 165 currencies, got ${meta.currencyCount}`);
-  assert.ok(meta.countryCount >= 215, `expected >= 215 economies, got ${meta.countryCount}`);
-  assert.ok(meta.businessDays >= 60, `expected >= 60 business days, got ${meta.businessDays}`);
+  assert.ok(meta.currencyCount >= 160, `expected >= 160 currencies, got ${meta.currencyCount}`);
+  assert.ok(meta.dailyCurrencyCount >= 40, `expected >= 40 daily currencies, got ${meta.dailyCurrencyCount}`);
+  assert.ok(meta.countryCount >= 190, `expected >= 190 countries, got ${meta.countryCount}`);
+  assert.equal(meta.economyCount, meta.countryCount + meta.aggregateCount);
   assert.ok(meta.treasuryQuarters >= 12, `expected >= 12 Treasury quarters, got ${meta.treasuryQuarters}`);
+  assert.ok(meta.earliestDate <= meta.earliestQuarter, 'ECB days reach back to the first Treasury quarter');
   assert.equal(listCurrencies().length, meta.currencyCount);
-  assert.equal(listCountries().length, meta.countryCount);
-  assert.ok(listSources().sources.length >= 8);
+  assert.equal(listCountries().length, meta.economyCount);
+
+  // No hole in the daily layer: TARGET closes for at most five days in a row (Easter, Christmas).
+  const days = rateSeries('EUR', 'USD').points.map((p) => p.date);
+  assert.equal(days.length, meta.businessDays);
+  for (let i = 1; i < days.length; i++) {
+    const gap = (Date.parse(days[i]) - Date.parse(days[i - 1])) / 86400000;
+    assert.ok(gap <= 5, `gap of ${gap} days before ${days[i]}`);
+  }
+
+  // Every source named in the data is an entry of the manifest; no bundled or contacted third party beyond it.
+  const sourceIds = new Set(listSources().sources.map((s) => s.id));
+  for (const c of listCurrencies()) assert.ok(sourceIds.has(c.source), `${c.code}: unknown source ${c.source}`);
+  assert.ok(sourceIds.has(meta.source) && sourceIds.has(meta.treasurySource) && sourceIds.has(meta.macroSource));
+  assert.doesNotMatch(JSON.stringify(listSources()), /open\.er-api|exchangerate/i);
+});
+
+test('macro data: real currencies, flagged aggregates, values dated by year, null instead of 0', () => {
+  const countries = listCountries();
+  const codes = new Set(listCurrencies().map((c) => c.code));
+  for (const c of countries) {
+    if (c.aggregate) continue;
+    assert.ok(codes.has(c.currency), `${c.iso2}: currency ${c.currency} is not in the catalog`);
+    assert.notEqual(c.gdpUsd, 0, `${c.iso2}: missing GDP must be null`);
+  }
+  const expected = { AR: 'ARS', VN: 'VND', KE: 'KES', NG: 'NGN', EG: 'EGP', BG: 'EUR', EC: 'USD', DE: 'EUR' };
+  for (const [iso2, currency] of Object.entries(expected)) assert.equal(macroSnapshot(iso2).currency, currency);
+  assert.equal(macroSnapshot('World').aggregate, true);
+  for (const c of countries) {
+    assert.equal(c.gdpUsd === null, c.gdpYear === null, `${c.iso2}: GDP and its year belong together`);
+    assert.equal(c.population === null, c.populationYear === null, c.iso2);
+  }
+  // The United States publish GDP a year ahead of the World Bank CPI series: both years are reported
+  const us = macroSnapshot('US');
+  assert.ok(us.gdpYear >= us.latestYear);
+  assert.equal(macroSnapshot('TV').latestCpiPct, 0.5);
 });
 
 test('resolveRate performs EUR triangular cross-rate and weekend/holiday backward resolution', () => {
@@ -75,13 +114,22 @@ test('resolveRate performs EUR triangular cross-rate and weekend/holiday backwar
   assert.equal(same.rate, 1);
   assert.equal(same.fallbackDays, 0);
 
-  // Current November 2026 ECB rate coverage (2026-11-28 Saturday -> 2026-11-27 Friday)
+  // 2026-11-28 is a Saturday -> Friday 2026-11-27
   const novSat = resolveRate('USD', 'EUR', { date: '2026-11-28' });
   assert.equal(novSat.requestedDate, '2026-11-28');
   assert.equal(novSat.effectiveRateDate, '2026-11-27');
   assert.equal(novSat.fallbackDays, 1);
-  const novConv = convert(100, 'USD', 'EUR');
-  assert.equal(novConv.effectiveRateDate, '2026-11-27');
+  assert.equal(novSat.source, 'ecb-eurofxref');
+
+  // Without a date the latest business day is used; a date beyond the fallback window is an error, never a guess
+  const { latestDate } = getDatasetMeta();
+  assert.equal(convert(100, 'USD', 'EUR').effectiveRateDate, latestDate);
+  assert.throws(() => resolveRate('USD', 'EUR', { date: '2031-01-01' }), /No FX reference rate found/);
+  assert.throws(() => resolveRate('USD', 'EUR', { date: '2026-02-30' }), /Non-existent calendar date/);
+  assert.throws(() => resolveRate('USD', 'XXX'), /Unsupported currency code/);
+
+  // A mid-2026 date resolves on its own day (the earlier dataset had a hole from April to August 2026)
+  assert.equal(resolveRate('EUR', 'USD', { date: '2026-06-17' }).fallbackDays, 0);
 });
 
 test('exact decimal rounding modes (half-even, half-up, floor, ceil) and convert()', () => {
@@ -113,26 +161,79 @@ test('rateSeries returns ordered points and summary stats', () => {
     assert.ok(s.points[i].date > s.points[i - 1].date);
   }
 
-  // Global non-ECB currencies use US Treasury multi-quarter + Open ER spot curve
+  // Non-ECB currencies: one point per U.S. Treasury quarter end
   const sGlobal = rateSeries('EUR', 'AED');
-  assert.equal(sGlobal.from, 'EUR');
-  assert.equal(sGlobal.to, 'AED');
   assert.ok(sGlobal.count >= 15, `expected >= 15 points for EUR->AED, got ${sGlobal.count}`);
-  assert.equal(sGlobal.source, 'us-treasury-fiscaldata + open.er-api');
+  assert.equal(sGlobal.source, 'us-treasury-fiscaldata');
+  assert.equal(sGlobal.interval, 'quarter-end');
+  assert.ok(sGlobal.points.every((p) => isQuarterEnd(p.date)));
+  assert.equal(s.interval, 'business-day');
+  assert.ok(rateSeries('USD', 'NGN').count >= 15);
+});
 
-  const sCrossGlobal = rateSeries('USD', 'NGN');
-  assert.ok(sCrossGlobal.count >= 15);
-  assert.equal(sCrossGlobal.source, 'us-treasury-fiscaldata + open.er-api');
+test('quarterly layer: both legs from the same quarter end, published USD rates survive the EUR route', () => {
+  const { latestQuarter } = getDatasetMeta();
 
-  // Spot & historical Treasury conversion for non-ECB currencies
-  const spotNgn = convert(100, 'EUR', 'NGN', { decimals: 2 });
-  assert.ok(spotNgn.converted > 10000);
-  assert.equal(spotNgn.source, 'open.er-api.com');
+  // The dirham is pegged at 3.6725 per dollar and Treasury reports it as 3.673: no drift through EUR
+  for (const date of ['2024-08-15', '2025-08-10', undefined]) {
+    const { rate } = resolveRate('USD', 'AED', { date, rateDecimals: 8 });
+    assert.ok(rate === 3.673 || rate === 3.672, `USD->AED on ${date}: ${rate}`);
+  }
 
   const histEgp = convert(100, 'EUR', 'EGP', { date: '2025-08-10', decimals: 2 });
   assert.equal(histEgp.effectiveRateDate, '2025-06-30');
+  assert.equal(histEgp.fallbackDays, 41);
   assert.equal(histEgp.source, 'us-treasury-fiscaldata');
   assert.ok(histEgp.converted > 1000);
+
+  // Without a date: latest quarter; the result names that date instead of pretending to be current
+  const now = convert(100, 'EUR', 'NGN', { decimals: 2 });
+  assert.equal(now.effectiveRateDate, latestQuarter);
+  assert.equal(now.source, 'us-treasury-fiscaldata');
+  assert.ok(now.converted > 10000);
+
+  // A quarterly rate is not stretched over more than 120 days, and discontinued currencies have no current rate
+  assert.throws(() => resolveRate('USD', 'NGN', { date: '2031-01-01' }), /No quarterly reference rate found/);
+  assert.throws(() => resolveRate('EUR', 'ZWL'), /No quarterly reference rate found/);
+  assert.ok(resolveRate('EUR', 'ZWL', { date: '2023-12-31' }).rate > 0);
+  assert.throws(() => resolveRate('USD', 'NGN', { date: '2020-01-01' }), /precedes earliest/);
+
+  // The rates table without a date holds every current currency and dates the quarterly ones
+  const table = getRates();
+  assert.ok(table.count >= 155, `expected >= 155 rates, got ${table.count}`);
+  assert.equal(table.rateDates.NGN, latestQuarter);
+  assert.equal(table.rateDates.USD, undefined);
+  assert.equal(table.rates.ZWL, undefined);
+  const dated = getRates({ date: '2026-03-29', base: 'USD' });
+  assert.equal(dated.effectiveRateDate, '2026-03-27');
+  assert.deepEqual(dated.rateDates, {});
+  assert.equal(dated.count, 29);
+  assert.throws(() => getRates({ symbols: 'ZWL' }), /No quarterly reference rate found/);
+});
+
+test('statutory pegs are derived exactly from the anchor and reported as pegged', () => {
+  const fkp = resolveRate('FKP', 'GBP', { date: '2026-03-27' });
+  assert.equal(fkp.rate, 1);
+  assert.deepEqual(fkp.pegged, ['FKP']);
+  assert.equal(fkp.source, 'ecb-eurofxref');
+  assert.equal(resolveRate('EUR', 'XPF').rate, 119.33174);
+  assert.equal(resolveRate('EUR', 'BGN').rate, 1.95583);
+  assert.equal(resolveRate('HKD', 'MOP', { date: '2026-03-27' }).rate, 1.03);
+  assert.equal(resolveRate('USD', 'AWG', { date: '2026-03-27' }).rate, 1.79);
+  assert.deepEqual(resolveRate('EUR', 'USD').pegged, []);
+  for (const [code, peg] of Object.entries(STATUTORY_ANCHOR_PEGS)) {
+    assert.equal(listCurrencies().find((c) => c.code === code)?.peggedTo, peg.anchor, code);
+  }
+
+  // A sparse quarter (an amendment with few currencies) is skipped for pairs it does not cover
+  const engine = createFxEngine({
+    currencies: [{ code: 'USD', ecbReference: true }, { code: 'AAA' }, { code: 'BBB' }],
+    rates: { '2026-06-30': { USD: 1.1 }, '2026-07-31': { USD: 1.2 } },
+    treasuryQuarterlyRates: { '2026-06-30': { USD: 1.1, AAA: 2.2, BBB: 4.4 }, '2026-07-31': { USD: 1.2, BBB: 6 } }
+  });
+  assert.equal(engine.resolveRate('USD', 'AAA', { date: '2026-08-01' }).effectiveRateDate, '2026-06-30');
+  assert.equal(engine.resolveRate('USD', 'BBB', { date: '2026-08-01' }).rate, 5);
+  assert.equal(engine.resolveRate('USD', 'AAA', { date: '2026-08-01' }).rate, 2);
 });
 
 test('macroSnapshot and inflationAdjust forward/backward compounding', () => {
@@ -170,7 +271,7 @@ test('macroSnapshot and inflationAdjust forward/backward compounding', () => {
 
 test('HTTPS allowlist rejects non-HTTPS, credentials, and unapproved hosts', () => {
   assert.equal(isAllowedSourceUrl('https://www.ecb.europa.eu/stats/eurofxref/eurofxref-daily.xml').allowed, true);
-  assert.equal(isAllowedSourceUrl('https://open.er-api.com/v6/latest/EUR').allowed, true);
+  assert.equal(isAllowedSourceUrl('https://open.er-api.com/v6/latest/EUR').allowed, false);
   assert.equal(isAllowedSourceUrl('https://api.fiscaldata.treasury.gov/services/api/fiscal_service/v1/accounting/od/rates_of_exchange').allowed, true);
   assert.equal(isAllowedSourceUrl('https://api.worldbank.org/v2/country/US/indicator/FP.CPI.TOTL.ZG?format=json').allowed, true);
   assert.equal(isAllowedSourceUrl('http://www.ecb.europa.eu/stats/eurofxref/eurofxref-daily.xml').allowed, false);
@@ -206,21 +307,18 @@ test('central-bank & World Bank parsers normalize ECB XML, Frankfurter, Bundesba
   const frank = parseFrankfurterJson({ base: 'EUR', date: '2026-03-31', rates: { USD: 1.0842, GBP: 0.8364 } });
   assert.equal(frank.rates['2026-03-31'].GBP, 0.8364);
 
-  const openEr = parseOpenErJson({ result: 'success', base_code: 'EUR', time_last_update_unix: 1795910400, rates: { USD: 1.095, NGN: 1465.15 } });
-  assert.equal(openEr.source, 'open.er-api.com');
-  assert.ok(openEr.rates[openEr.dates[0]].NGN > 1000);
-
-  const trFeed = parseUsTreasuryJson(
-    {
-      data: [
-        { record_date: '2026-09-30', country_currency_desc: 'Euro Zone-Euro', exchange_rate: '0.881' },
-        { record_date: '2026-09-30', country_currency_desc: 'Egypt-Pound', exchange_rate: '48.50' }
-      ]
-    },
-    { eurUsdByDate: { '2026-09-30': 1.135 } }
-  );
+  const trRows = [
+    { record_date: '2026-09-30', country_currency_desc: 'Euro Zone-Euro', exchange_rate: '0.881' },
+    { record_date: '2026-09-30', country_currency_desc: 'Egypt-Pound', exchange_rate: '48.50' },
+    { record_date: '2026-08-31', country_currency_desc: 'Egypt-Pound', exchange_rate: '99' }
+  ];
+  const trFeed = parseUsTreasuryJson({ data: trRows }, { eurUsdByDate: { '2026-09-30': 1.135 } });
   assert.equal(trFeed.source, 'us-treasury-fiscaldata');
-  assert.ok(Math.abs(trFeed.rates['2026-09-30'].EGP - 1.135 * 48.5) < 1e-4);
+  assert.equal(trFeed.rates['2026-09-30'].EGP, 55.0475, 'exact product of 1.135 and 48.50');
+  assert.deepEqual(trFeed.dates, ['2026-09-30'], 'amendments between quarter ends are ignored');
+  // Without an ECB rate the euro rate reported by Treasury is used; without either the quarter is skipped
+  assert.equal(parseUsTreasuryJson({ data: trRows }).rates['2026-09-30'].USD, 1.135074);
+  assert.throws(() => parseUsTreasuryJson({ data: trRows.slice(1) }), /no mappable exchange rates/);
 
   const bbkXml = `<Series BBK_STD_CURRENCY="USD"><Obs TIME_PERIOD="2026-03-31" OBS_VALUE="1.0842"/></Series>`;
   const bbk = parseBundesbankSdmx(bbkXml);
@@ -288,10 +386,30 @@ test('central-bank & World Bank parsers normalize ECB XML, Frankfurter, Bundesba
 
 test('node:sqlite data builder creates normalized tables with full row counts', async () => {
   const stats = await buildDatabase({ inMemory: true });
-  assert.ok(stats.currencies >= 32);
-  assert.ok(stats.countries >= 60);
-  assert.ok(stats.fxRates >= 1900);
-  assert.ok(stats.cpiRows >= 600);
+  const meta = getDatasetMeta();
+  assert.equal(stats.currencies, meta.currencyCount);
+  assert.equal(stats.countries, meta.economyCount);
+  assert.equal(stats.businessDays, meta.businessDays);
+  assert.ok(stats.fxRates >= meta.businessDays * 29);
+  assert.ok(stats.treasuryQuarterlyRows >= 2000);
+  assert.ok(stats.cpiRows >= 6000);
+});
+
+test('generated copies match data/seed.json, data/SOURCES.json and src/engine.mjs', () => {
+  const read = (p) => fs.readFileSync(join(ROOT, p));
+  const seedText = read('data/seed.json').toString('utf8').replace(/\r\n/g, '\n');
+  const seed = JSON.parse(seedText);
+  assert.equal(stringifySeed(seed), seedText, 'data/seed.json is in the format written by tools/build-data.mjs');
+  for (const gz of ['data', 'docs/data', 'python/src/shadojus_fx_macro/data']) {
+    assert.deepEqual(JSON.parse(zlib.gunzipSync(read(`${gz}/fx-world.json.gz`)).toString('utf8')), seed, gz);
+  }
+  const text = (p) => read(p).toString('utf8').replace(/\r\n/g, '\n');
+  for (const copy of ['docs/data/SOURCES.json', 'python/src/shadojus_fx_macro/data/SOURCES.json']) {
+    assert.equal(text(copy), text('data/SOURCES.json'), copy);
+  }
+  assert.equal(text('docs/engine.js'), browserEngineSource(text('src/engine.mjs')), 'run npm run build:data');
+  assert.equal(fs.existsSync(join(ROOT, 'docs/engine.mjs')), false);
+  assert.equal(/\bimport\b/.test(text('src/engine.mjs')), false, 'the engine has no imports and runs in the browser');
 });
 
 test('HTTP server serves all endpoints, OpenAPI 3.1.0, ETag 304, and IPv6 /64 RateLimiter', async () => {
@@ -366,7 +484,12 @@ test('HTTP server serves all endpoints, OpenAPI 3.1.0, ETag 304, and IPv6 /64 Ra
 
     const ccys = await fetch(`${baseUrl}/v1/currencies`);
     assert.equal(ccys.status, 200);
-    assert.ok((await ccys.json()).count >= 32);
+    assert.ok((await ccys.json()).count >= 160);
+
+    // Empty or non-numeric numbers are rejected instead of being read as 0
+    for (const path of ['/v1/convert?amount=&from=USD&to=EUR', '/v1/convert?amount=abc&from=USD&to=EUR', '/v1/macro/US/inflation?amount=10&fromYear=x&toYear=2024']) {
+      assert.equal((await fetch(`${baseUrl}${path}`)).status, 400, path);
+    }
 
     const srcs = await fetch(`${baseUrl}/v1/sources`);
     assert.equal(srcs.status, 200);
@@ -392,8 +515,19 @@ test('CLI and MCP 2024-11-05 stdio contract work end-to-end', () => {
   const init = handleMcpRequest({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} });
   assert.equal(init.result.protocolVersion, MCP_PROTOCOL_VERSION);
 
+  const newer = handleMcpRequest({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18' } });
+  assert.equal(newer.result.protocolVersion, '2025-06-18');
+  assert.equal(handleMcpRequest({ jsonrpc: '2.0', method: 'notifications/initialized' }), null);
+  assert.equal(handleMcpRequest({ jsonrpc: '2.0', method: 'anything-without-id' }), null);
+
   const list = handleMcpRequest({ jsonrpc: '2.0', id: 2, method: 'tools/list' });
   assert.ok(list.result.tools.some((t) => t.name === 'convert_currency'));
+  const countries = handleMcpRequest({ jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'list_countries' } });
+  assert.ok(JSON.parse(countries.result.content[0].text).length >= 190);
+
+  const { version } = JSON.parse(fs.readFileSync(join(ROOT, 'package.json'), 'utf8'));
+  assert.equal(runCli(['--version']).output, version);
+  assert.equal(runCli(['-v']).output, version);
 
   const call = handleMcpRequest({
     jsonrpc: '2.0',
