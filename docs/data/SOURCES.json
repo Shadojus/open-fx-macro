@@ -26,8 +26,9 @@
       "mode": "bundled-and-live",
       "baseCurrency": "EUR",
       "cadence": "TARGET business days, around 16:00 CET",
-      "license": "ECB copyright — free reuse with attribution",
+      "license": "ECB copyright — free reuse with attribution, changes must be stated",
       "licenseUrl": "https://www.ecb.europa.eu/services/using-our-site/disclaimer/html/index.en.html",
+      "attribution": "Source: European Central Bank (ECB), euro foreign exchange reference rates; cross rates calculated from them",
       "category": "fx"
     },
     {
@@ -59,6 +60,7 @@
       "cadence": "Annual",
       "license": "CC BY 4.0",
       "licenseUrl": "https://datacatalog.worldbank.org/public-licenses#cc-by",
+      "attribution": "Source: The World Bank, World Development Indicators, CC BY 4.0; subset",
       "category": "macro"
     },
     {
@@ -72,6 +74,7 @@
       "cadence": "TARGET business days, around 16:00 CET",
       "license": "MIT (software) / ECB reference data",
       "licenseUrl": "https://frankfurter.dev/",
+      "attribution": "Exchange rates: Frankfurter (frankfurter.dev); source: European Central Bank (ECB)",
       "category": "fx"
     },
     {
@@ -84,7 +87,8 @@
       "baseCurrency": "EUR",
       "cadence": "TARGET business days",
       "license": "Deutsche Bundesbank — reuse with attribution",
-      "licenseUrl": "https://www.bundesbank.de/en/service/disclaimer",
+      "licenseUrl": "https://www.bundesbank.de/en/homepage/user-information/terms-of-use-642972",
+      "attribution": "Source: Deutsche Bundesbank",
       "category": "fx"
     },
     {
@@ -96,8 +100,9 @@
       "mode": "parser-only",
       "baseCurrency": "CHF",
       "cadence": "Monthly",
-      "license": "SNB — reuse with attribution",
-      "licenseUrl": "https://data.snb.ch/en/terms-of-use",
+      "license": "SNB copyright notice — non-commercial use only; parser and optional live access, no data bundled",
+      "licenseUrl": "https://data.snb.ch/en/disclaimer_copyright",
+      "attribution": "Source: Swiss National Bank (SNB)",
       "category": "fx"
     }
   ]

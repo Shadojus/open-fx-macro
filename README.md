@@ -128,7 +128,8 @@ See [data/SOURCES.json](data/SOURCES.json) for provenance, licenses and the allo
 | **European Central Bank**: Euro foreign exchange reference rates (`eurofxref`) | Daily rates, bundled and live | Free reuse with attribution (ECB copyright notice) |
 | **U.S. Department of the Treasury, Bureau of the Fiscal Service**: Treasury Reporting Rates of Exchange (FiscalData) | Quarter-end rates, bundled | U.S. government work, public domain |
 | **The World Bank**: World Development Indicators (`FP.CPI.TOTL.ZG`, `NY.GDP.MKTP.CD`, `NY.GDP.PCAP.CD`, `SP.POP.TOTL`) | Macro data, bundled | `CC BY 4.0` |
-| **Frankfurter**, **Deutsche Bundesbank** (SDMX `BBEX3`), **Swiss National Bank** | Parsers and optional live access only, no bundled data | See each provider |
+| **Frankfurter** (ECB reference data), **Deutsche Bundesbank** (SDMX `BBEX3`) | Parsers and optional live access only, no bundled data | Free reuse, name the source |
+| **Swiss National Bank** (`devkum`) | Parser and optional live access only, no bundled data | Non-commercial use only (SNB copyright notice) |
 
 Version 3.0.0 removed ExchangeRate-API (`open.er-api.com`): its terms do not allow redistribution. With it went the two currencies that only this source covered (CLF and XDR) and the offshore code CNH.
 
