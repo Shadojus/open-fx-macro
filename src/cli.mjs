@@ -113,6 +113,12 @@ function formatCliOutput(cmd, data, asJson) {
   return { exitCode: 0, output: JSON.stringify(data, null, 2) };
 }
 
+function strictNumber(value) {
+  if (typeof value === 'number') return value;
+  if (typeof value === 'string' && value.trim() !== '') return Number(value);
+  return NaN;
+}
+
 export function runCli(argv = process.argv.slice(2)) {
   const { positional, flags } = parseArgs(argv);
   const cmd = (flags.serve ? 'serve' : positional[0] || 'help').toLowerCase();
@@ -159,9 +165,9 @@ export function runCli(argv = process.argv.slice(2)) {
       if (!positional[1] || !positional[2] || !positional[3]) {
         return { exitCode: 1, output: 'Usage: open-fx-macro convert <amount> <from> <to> [--date YYYY-MM-DD]' };
       }
-      data = convert(Number(positional[1]), positional[2], positional[3], {
+      data = convert(strictNumber(positional[1]), positional[2], positional[3], {
         date: flags.date,
-        decimals: flags.decimals !== undefined ? Number(flags.decimals) : 4,
+        decimals: flags.decimals !== undefined ? strictNumber(flags.decimals) : 4,
         roundingMode: flags.rounding || 'half-even',
         live
       });
@@ -187,11 +193,11 @@ export function runCli(argv = process.argv.slice(2)) {
         return { exitCode: 1, output: 'Usage: open-fx-macro inflation <amount> <country> <fromYear> <toYear>' };
       }
       data = inflationAdjust(
-        Number(positional[1]),
+        strictNumber(positional[1]),
         positional[2],
-        Number(positional[3]),
-        Number(positional[4]),
-        { decimals: flags.decimals !== undefined ? Number(flags.decimals) : 2 }
+        strictNumber(positional[3]),
+        strictNumber(positional[4]),
+        { decimals: flags.decimals !== undefined ? strictNumber(flags.decimals) : 2 }
       );
       break;
     case 'currencies':
