@@ -1,7 +1,7 @@
 {
   "schemaVersion": "3.0.0",
   "project": "@shadojus/open-fx-macro",
-  "updatedAt": "2026-12-24T00:00:00Z",
+  "updatedAt": "2026-12-31T00:00:00Z",
   "allowlistedHosts": [
     "www.ecb.europa.eu",
     "api.fiscaldata.treasury.gov",
