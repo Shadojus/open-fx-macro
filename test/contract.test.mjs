@@ -681,3 +681,56 @@ test('demo page runs under a strict content security policy without inline handl
   assert.match(html, /http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file:;/);
   assert.doesNotMatch(html, /\son[a-z]+="/);
 });
+
+test('MCP and CLI reject empty, null, or boolean numeric arguments instead of coercing them to 0', () => {
+  for (const bad of ['', '   ', null, false, true]) {
+    const conv = handleMcpRequest({
+      jsonrpc: '2.0',
+      id: 101,
+      method: 'tools/call',
+      params: { name: 'convert_currency', arguments: { amount: bad, from: 'USD', to: 'EUR' } }
+    });
+    assert.equal(conv.result.isError, true, `convert_currency must reject ${JSON.stringify(bad)}`);
+
+    const infl = handleMcpRequest({
+      jsonrpc: '2.0',
+      id: 102,
+      method: 'tools/call',
+      params: { name: 'adjust_for_inflation', arguments: { amount: bad, country: 'US', fromYear: 2018, toYear: 2024 } }
+    });
+    assert.equal(infl.result.isError, true, `adjust_for_inflation must reject ${JSON.stringify(bad)}`);
+  }
+
+  assert.throws(() => runCli(['convert', '   ', 'USD', 'EUR']), /finite number|numeric/i);
+  assert.throws(() => runCli(['inflation', '   ', 'US', '2018', '2024']), /finite number|numeric/i);
+});
+
+test('parsers skip null SDMX series entries and ignore empty-string World Bank values', () => {
+  const bbk = parseBundesbankSdmx({
+    dataSets: [
+      {
+        series: {
+          '0': null,
+          '1': { observations: { '0': [1.0842] } }
+        }
+      }
+    ],
+    structure: {
+      dimensions: {
+        series: [{ id: 'CURRENCY', values: [{ id: 'GBP' }, { id: 'USD' }] }],
+        observation: [{ id: 'TIME_PERIOD', values: [{ id: '2026-03-31' }] }]
+      }
+    }
+  });
+  assert.equal(bbk.rates['2026-03-31'].USD, 1.0842);
+
+  const wb = parseWorldBankIndicator([
+    { page: 1, pages: 1, total: 2 },
+    [
+      { indicator: { id: 'FP.CPI.TOTL.ZG', value: 'CPI' }, country: { id: 'DE', value: 'Germany' }, countryiso3code: 'DEU', date: '2024', value: '' },
+      { indicator: { id: 'FP.CPI.TOTL.ZG', value: 'CPI' }, country: { id: 'DE', value: 'Germany' }, countryiso3code: 'DEU', date: '2023', value: 5.95 }
+    ]
+  ]);
+  assert.equal(wb.values['2024'], undefined);
+  assert.equal(wb.values['2023'], 5.95);
+});

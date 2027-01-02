@@ -511,6 +511,7 @@ export function parseBundesbankSdmx(payload, currencyHint = null) {
 
   const rates = {};
   for (const [seriesKey, seriesObj] of Object.entries(dataSet.series)) {
+    if (!seriesObj || typeof seriesObj !== 'object') continue;
     const keyParts = seriesKey.split(':').map(Number);
     let ccy = currencyHint ? String(currencyHint).toUpperCase() : null;
     if (ccyDimIdx >= 0 && seriesDims[ccyDimIdx]?.values?.[keyParts[ccyDimIdx]]) {
@@ -633,7 +634,7 @@ export function parseWorldBankIndicator(payload) {
     if (!countryName && row.country?.value) countryName = String(row.country.value);
 
     const year = String(row.date || '').trim();
-    if (/^\d{4}$/.test(year) && row.value !== null && row.value !== undefined) {
+    if (/^\d{4}$/.test(year) && row.value !== null && row.value !== undefined && typeof row.value !== 'boolean' && String(row.value).trim() !== '') {
       const num = Number(row.value);
       if (Number.isFinite(num)) {
         values[year] = Number(num.toFixed(4));
@@ -669,7 +670,7 @@ export function parseWorldBankSeries(payload) {
   for (const row of data[1]) {
     const iso2 = String(row?.country?.id || '').toUpperCase();
     const year = String(row?.date || '');
-    if (!iso2 || !/^\d{4}$/.test(year) || row.value === null || row.value === undefined) continue;
+    if (!iso2 || !/^\d{4}$/.test(year) || row.value === null || row.value === undefined || typeof row.value === 'boolean' || String(row.value).trim() === '') continue;
     const num = Number(row.value);
     if (!Number.isFinite(num)) continue;
     (byEconomy[iso2] ||= {})[year] = num;
