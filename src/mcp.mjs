@@ -149,13 +149,19 @@ export const MCP_RESOURCES = [
   }
 ];
 
+function strictNumber(value) {
+  if (typeof value === 'number') return value;
+  if (typeof value === 'string' && value.trim() !== '') return Number(value);
+  return NaN;
+}
+
 function executeTool(name, args = {}) {
   const live = Boolean(args.live);
   switch (name) {
     case 'resolve_fx_rate':
       return resolveRate(args.from, args.to, { date: args.date, live });
     case 'convert_currency':
-      return convert(Number(args.amount), args.from, args.to, {
+      return convert(strictNumber(args.amount), args.from, args.to, {
         date: args.date,
         decimals: args.decimals,
         roundingMode: args.roundingMode,
@@ -168,7 +174,7 @@ function executeTool(name, args = {}) {
     case 'get_macro_snapshot':
       return macroSnapshot(args.country);
     case 'adjust_for_inflation':
-      return inflationAdjust(Number(args.amount), args.country, Number(args.fromYear), Number(args.toYear), {
+      return inflationAdjust(strictNumber(args.amount), args.country, strictNumber(args.fromYear), strictNumber(args.toYear), {
         decimals: args.decimals
       });
     case 'list_currencies':
